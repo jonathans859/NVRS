@@ -148,10 +148,11 @@ enum ServerMessage {
     /// absence therefore means protocol 1, and must never be treated as a fault.
     case hello(protocol: Int, minProtocol: Int, server: String?)
     /// The add-on's opening line, before we have said anything: a fresh random
-    /// nonce to answer instead of sending the secret itself. An add-on that
-    /// predates this sends none, so its absence is not a fault -- it means the
-    /// old handshake is the only one available.
-    case challenge(nonce: String)
+    /// nonce to answer instead of sending the secret itself. A nil `scheme`
+    /// means the only scheme there was when the field was added. An add-on
+    /// that predates the challenge sends none, and the app then refuses to
+    /// connect rather than send the secret in the clear.
+    case challenge(nonce: String, scheme: String?)
     /// The add-on refusing us, with a reason, before it closes the socket. A
     /// silent close would be indistinguishable from a wrong shared secret, a
     /// firewall, or Tailscale being down.
@@ -256,15 +257,13 @@ enum WireParser {
             )
         case "challenge":
             guard let challenge = try? decoder.decode(ChallengeMessage.self, from: data),
-                  let nonce = challenge.nonce,
-                  challenge.scheme == nil || challenge.scheme == WireProtocol.authScheme
+                  let nonce = challenge.nonce
             else {
-                // A scheme we cannot compute is not a fault to report: fall
-                // through as unknown and let the handshake time out into the
-                // legacy path, which still works.
                 return .unknown
             }
-            return .challenge(nonce: nonce)
+            // The scheme goes up unchecked: one we cannot compute has to end
+            // the handshake, and that is the transport's decision to make.
+            return .challenge(nonce: nonce, scheme: challenge.scheme)
         case "error":
             guard let err = try? decoder.decode(ErrorMessage.self, from: data) else { return .unknown }
             return .error(code: err.code ?? "unknown", message: err.message ?? "")

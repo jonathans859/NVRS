@@ -19,15 +19,16 @@ final class TCPSpeechTransport: SpeechTransport {
     private var bytesReceived = 0
     private var linesParsed = 0
     private var decodeFailures = 0
-    /// Guards the handshake against being sent twice: the challenge and the
-    /// grace timer race each other by design, and whichever loses must do
-    /// nothing.
+    /// Whether the challenge has been answered. Guards against answering twice,
+    /// and tells the challenge timeout that it has nothing left to do.
     private var authSent = false
 
-    /// How long to wait for a challenge before assuming the add-on predates it
-    /// and falling back to the old handshake. The add-on sends its challenge
-    /// before reading anything, so on a healthy link this never elapses.
-    private static let challengeGraceSeconds = 2.0
+    /// How long to wait for the add-on's challenge. It sends one before reading
+    /// anything, so on a healthy link this never elapses. When it does, the
+    /// peer is an add-on too old to challenge, or not NVRS at all, and we give
+    /// up. We do not fall back to sending the secret in the clear: on a
+    /// foreign network the "PC" at that address could be anyone.
+    private static let challengeTimeoutSeconds = 5.0
 
     /// How long a connection may sit in `.waiting` before it is replaced by a
     /// fresh one. Network.framework only retries a waiting connection when it
@@ -115,9 +116,12 @@ final class TCPSpeechTransport: SpeechTransport {
             // Listen first: the add-on speaks before we do now, and its
             // challenge decides which handshake we send.
             receiveLoop(on: conn)
-            queue.asyncAfter(deadline: .now() + Self.challengeGraceSeconds) { [weak self] in
+            queue.asyncAfter(deadline: .now() + Self.challengeTimeoutSeconds) { [weak self] in
                 guard let self, conn === self.connection, !self.authSent else { return }
-                self.sendLegacyAuth(on: conn)
+                self.refuse(
+                    String(localized: "The PC did not ask for the shared secret, so it was not sent. Update the NVRS add-on on the PC."),
+                    on: conn
+                )
             }
         case .waiting(let error):
             // No route yet (e.g. Tailscale down). Network.framework retries
@@ -171,21 +175,13 @@ final class TCPSpeechTransport: SpeechTransport {
         ], on: conn)
     }
 
-    /// The pre-challenge handshake: the secret in the clear. Only for an add-on
-    /// old enough not to challenge us -- it is the thing the challenge exists to
-    /// stop, so it must never be what we reach for first.
-    private func sendLegacyAuth(on conn: NWConnection) {
-        guard !authSent else { return }
-        authSent = true
-        // The extra keys are additive: an add-on that predates protocol
-        // versioning reads "auth" and ignores the rest, so this is safe to send
-        // to every add-on already installed.
-        sendLine([
-            "auth": secret,
-            "protocol": WireProtocol.version,
-            "minProtocol": WireProtocol.minimum,
-            "client": "NVRS app",
-        ], on: conn)
+    /// Stops for good on a failure that a retry would only repeat, and says
+    /// why. The transport stays stopped until the view model builds a new one.
+    private func refuse(_ reason: String, on conn: NWConnection) {
+        stopped = true
+        connection = nil
+        conn.cancel()
+        emit(.stateChanged(.refused(reason)))
     }
 
     /// Lowercase hex HMAC-SHA256 over the nonce's own characters, keyed with the
@@ -235,8 +231,15 @@ final class TCPSpeechTransport: SpeechTransport {
             guard !lineData.isEmpty else { continue }
             linesParsed += 1
             if let message = WireParser.parse(lineData) {
-                if case .challenge(let nonce) = message {
+                if case .challenge(let nonce, let scheme) = message {
                     // Handshake business, not something the UI has any use for.
+                    guard scheme == nil || scheme == WireProtocol.authScheme else {
+                        refuse(
+                            String(localized: "The PC asked for a kind of sign-in this app does not know. Update the app."),
+                            on: conn
+                        )
+                        return
+                    }
                     sendChallengeResponse(nonce: nonce, on: conn)
                     continue
                 }

@@ -6,6 +6,10 @@ enum TransportState: Equatable {
     case connected
     case waiting(String)
     case disconnected(String?)
+    /// Given up on purpose: retrying would fail the same way, so the
+    /// transport has stopped and waits for the user (Reconnect, or a fix on
+    /// the PC). Carries the reason, worded for the user.
+    case refused(String)
 }
 
 enum TransportEvent {

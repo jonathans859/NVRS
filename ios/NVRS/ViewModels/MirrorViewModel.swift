@@ -636,6 +636,9 @@ final class MirrorViewModel: ObservableObject {
             connectionState = state
             if state == .connected {
                 Announce.post(String(localized: "NVRS connected"))
+            } else if case .refused(let reason) = state {
+                // Said once, because nothing retries after it.
+                Announce.post(reason)
             } else if wasConnected {
                 Announce.post(String(localized: "NVRS connection lost"))
             }
@@ -790,6 +793,8 @@ final class MirrorViewModel: ObservableObject {
                 return String(localized: "Disconnected: \(reason). Retrying automatically.")
             }
             return String(localized: "Disconnected. Retrying automatically.")
+        case .refused(let reason):
+            return String(localized: "Stopped trying: \(reason)")
         }
     }
 }

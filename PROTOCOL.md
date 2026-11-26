@@ -73,9 +73,13 @@ simply does, and learns the secret anyway. Switching it off is a breaking
 change: bump `PROTOCOL_VERSION` and `MIN_PROTOCOL_VERSION` to 2 with it.
 
 Adding the challenge is itself *additive* and so does **not** bump the protocol
-version: an old app is unaffected by a `type` it skips, and a new app falls
-back to the old handshake when no challenge arrives (it waits ~2 s, since an
-add-on that challenges does so before reading).
+version: an old app is unaffected by a `type` it skips.
+
+The app never sends the legacy handshake. If no challenge arrives within 5 s,
+or the challenge names a scheme it cannot compute, it closes the connection,
+tells the user to update the side that is behind, and stops retrying. Falling
+back would hand the secret to whatever machine answers at that address, for
+example on a foreign Wi-Fi network that reuses the PC's LAN address.
 
 **A handshake with no `protocol` key means protocol 1.** Versions of the app
 predating this section sent only `auth`, and must keep working.
