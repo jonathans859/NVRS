@@ -13,11 +13,11 @@ struct SettingsView: View {
         Form {
             Section {
                 FieldRow("PC address") {
-                    TextField("Tailscale IP or hostname", text: $settings.host)
+                    TextField("IP address or hostname", text: $settings.host)
                         .hostFieldTraits()
                         .autocorrectionDisabled()
                         .accessibilityLabel("PC address")
-                        .accessibilityHint("The PC's Tailscale IP or MagicDNS name.")
+                        .accessibilityHint("The PC's address on your network or on Tailscale: an IP address, a hostname or a MagicDNS name.")
                 }
                 FieldRow("Port") {
                     TextField("Port", value: $settings.port, format: .number.grouping(.never))

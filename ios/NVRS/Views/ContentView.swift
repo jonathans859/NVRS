@@ -9,9 +9,7 @@ struct ContentView: View {
         #if os(iOS)
         // Magic tap: the app's one most important toggle, reachable from anywhere.
         navigationForm
-            .accessibilityAction(.magicTap) {
-                viewModel.toggleLocalMute(announce: true)
-            }
+            .magicTapTogglesMute(viewModel)
         #else
         navigationForm
             .frame(minWidth: 440, minHeight: 480)
@@ -43,7 +41,7 @@ struct ContentView: View {
                     .accessibilityHint(
                         viewModel.isConnectEnabled
                             ? "Drops the link to the NVRS add-on on your PC."
-                            : "Connects to the NVRS add-on on your PC over Tailscale."
+                            : "Connects to the NVRS add-on on your PC."
                     )
                     if viewModel.isConnectEnabled {
                         Button("Reconnect") {
@@ -81,11 +79,15 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("NVRS")
+            // A sheet is outside the root view's accessibility tree, so the
+            // magic tap set there does not reach it; each sheet gets its own.
             .sheet(isPresented: $isShowingSpeechLog) {
                 SpeechLogView()
+                    .magicTapTogglesMute(viewModel)
             }
             .sheet(isPresented: $isShowingDiagnostics) {
                 DiagnosticsView()
+                    .magicTapTogglesMute(viewModel)
             }
         }
         // Grouped is already the iOS default; on macOS it turns the bare
@@ -105,5 +107,20 @@ struct ContentView: View {
             get: { !viewModel.isLocalSpeechMuted },
             set: { _ in viewModel.toggleLocalMute(announce: false) }
         )
+    }
+}
+
+private extension View {
+    /// Magic tap mutes and unmutes local speech. iOS only: the action does
+    /// not exist on macOS.
+    @ViewBuilder
+    func magicTapTogglesMute(_ viewModel: MirrorViewModel) -> some View {
+        #if os(iOS)
+        accessibilityAction(.magicTap) {
+            viewModel.toggleLocalMute(announce: true)
+        }
+        #else
+        self
+        #endif
     }
 }

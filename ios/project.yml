@@ -49,8 +49,8 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSLocalNetworkUsageDescription: >-
-          NVRS connects to your PC over your Tailscale network to receive
-          NVDA speech.
+          NVRS connects to your PC over your local network or Tailscale to
+          receive NVDA speech.
   # Unit tests for the pure logic: wire parsing, the auth response, silence
   # trimming, settings. Hosted in the app so @testable import reaches it.
   NVRSTests:
