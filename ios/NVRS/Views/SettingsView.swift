@@ -191,11 +191,15 @@ struct SettingsView: View {
         settings.baseRate = Double(min(max(percent, 10), 100)) / 100
     }
 
+    private func stepRate(up: Bool) {
+        setRatePercent(Self.steppedRatePercent(from: ratePercent, up: up))
+    }
+
     /// Snaps to the five-percent grid on the way, so a value typed or left
     /// over from the old free slider (say 53) goes to 55 or 50, not 58 or 48.
-    private func stepRate(up: Bool) {
-        let current = ratePercent
-        setRatePercent(up ? (current / 5 + 1) * 5 : ((current + 4) / 5 - 1) * 5)
+    /// Not clamped; the setter does that.
+    static func steppedRatePercent(from current: Int, up: Bool) -> Int {
+        up ? (current / 5 + 1) * 5 : ((current + 4) / 5 - 1) * 5
     }
 
     private var pitchSlider: some View {

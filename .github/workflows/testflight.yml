@@ -34,7 +34,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The app's own unit tests; a failure stops both uploads. Same image as the
+  # uploads, so the tests compile against the SDK that ships.
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select the newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Generate the project
+        run: brew install xcodegen && xcodegen generate --spec project.yml
+      - name: Pick an available simulator # never hardcode a device name
+        id: sim
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -E '^\s+iPhone' | head -1 \
+            | sed -E 's/^ *(.+) \([0-9A-Fa-f-]+\) \(.+$/\1/')
+          echo "device=$DEVICE" >> "$GITHUB_OUTPUT"
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test -project NVRS.xcodeproj -scheme NVRS \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.device }}" \
+            CODE_SIGNING_ALLOWED=NO | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
+
   ios:
+    needs: test
     uses: jonathans859/apple-ci/.github/workflows/testflight.yml@v1
     secrets: inherit
     with:
@@ -47,6 +75,7 @@ jobs:
       artifact-name: NVRS-ipa
 
   macos:
+    needs: test
     uses: jonathans859/apple-ci/.github/workflows/testflight.yml@v1
     secrets: inherit
     with:

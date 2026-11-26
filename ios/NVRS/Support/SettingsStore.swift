@@ -34,7 +34,7 @@ struct SavedConnection: Identifiable, Codable, Equatable {
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     @Published var host: String {
         didSet { defaults.set(host, forKey: "host") }
@@ -136,7 +136,10 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    private init() {
+    /// `defaults` is there for tests, which pass a throwaway suite. The app
+    /// uses `shared`, on the standard defaults.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         host = defaults.string(forKey: "host") ?? ""
         let storedPort = defaults.integer(forKey: "port")
         port = storedPort == 0 ? 6877 : storedPort

@@ -26,6 +26,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.jonathan859.nvrs
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
+    # Generates the shared NVRS scheme with the tests in its Test action;
+    # build, run and archive keep XcodeGen's defaults (Debug / Release).
+    scheme:
+      testTargets:
+        - NVRSTests
     info:
       path: NVRS/Info.plist
       properties:
@@ -46,5 +51,18 @@ targets:
         NSLocalNetworkUsageDescription: >-
           NVRS connects to your PC over your Tailscale network to receive
           NVDA speech.
+  # Unit tests for the pure logic: wire parsing, the auth response, silence
+  # trimming, settings. Hosted in the app so @testable import reaches it.
+  NVRSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - NVRSTests
+    dependencies:
+      - target: NVRS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jonathan859.nvrs.tests
+        GENERATE_INFOPLIST_FILE: YES
 # The macOS app lives in project-mac.yml (separate Xcode project) so
 # fastlane's platform detection never mixes the two.
