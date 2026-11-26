@@ -637,8 +637,12 @@ final class MirrorViewModel: ObservableObject {
             if state == .connected {
                 Announce.post(String(localized: "NVRS connected"))
             } else if case .refused(let reason) = state {
-                // Said once, because nothing retries after it.
-                Announce.post(reason)
+                // Said once, because nothing retries after it. A refusal the
+                // add-on explained has already been spoken as a
+                // compatibility problem.
+                if reason != compatibilityProblem {
+                    Announce.post(reason)
+                }
             } else if wasConnected {
                 Announce.post(String(localized: "NVRS connection lost"))
             }

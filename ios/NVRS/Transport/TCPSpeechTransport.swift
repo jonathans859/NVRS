@@ -22,6 +22,13 @@ final class TCPSpeechTransport: SpeechTransport {
     /// Whether the challenge has been answered. Guards against answering twice,
     /// and tells the challenge timeout that it has nothing left to do.
     private var authSent = false
+    /// The add-on accepted us: its hello arrived. Only from here on is the
+    /// connection "connected". TCP being up proves nothing about the secret,
+    /// and the add-on closes silently on a wrong one.
+    private var authenticated = false
+    /// The add-on's stated reason for refusing us, which it sends just before
+    /// it closes. Retrying would get the same answer.
+    private var refusal: String?
 
     /// How long to wait for the add-on's challenge. It sends one before reading
     /// anything, so on a healthy link this never elapses. When it does, the
@@ -100,6 +107,8 @@ final class TCPSpeechTransport: SpeechTransport {
         connection = conn
         buffer.removeAll()
         authSent = false
+        authenticated = false
+        refusal = nil
         emit(.stateChanged(.connecting))
         conn.stateUpdateHandler = { [weak self] state in
             self?.handleState(state, of: conn)
@@ -111,8 +120,10 @@ final class TCPSpeechTransport: SpeechTransport {
         guard conn === connection else { return }
         switch state {
         case .ready:
-            attempt = 0
-            emit(.stateChanged(.connected))
+            // Still "connecting" until the hello: see `authenticated`. The
+            // backoff is reset there too, so a wrong secret backs off
+            // instead of reconnecting every two seconds.
+            //
             // Listen first: the add-on speaks before we do now, and its
             // challenge decides which handshake we send.
             receiveLoop(on: conn)
@@ -213,15 +224,36 @@ final class TCPSpeechTransport: SpeechTransport {
                     linesParsed: self.linesParsed,
                     decodeFailures: self.decodeFailures
                 ))
+                // A line in there may have ended the handshake for good.
+                guard conn === self.connection else { return }
             }
             if isComplete || error != nil {
+                if let refusal = self.refusal {
+                    // The add-on said why before closing: a version mismatch,
+                    // which no retry will fix.
+                    self.refuse(refusal, on: conn)
+                    return
+                }
                 // Server closed (bad auth, NVDA exiting) or the link died.
-                self.emit(.stateChanged(.disconnected(error?.localizedDescription ?? "Connection closed by PC")))
+                self.emit(.stateChanged(.disconnected(self.closeReason(error))))
                 conn.cancel()
             } else {
                 self.receiveLoop(on: conn)
             }
         }
+    }
+
+    /// Why the connection ended, in words that point at the likely fix. The
+    /// add-on closes without a word on a wrong secret, so a close straight
+    /// after our answer and before its hello almost always means that.
+    private func closeReason(_ error: NWError?) -> String {
+        if let error {
+            return error.localizedDescription
+        }
+        if authSent, !authenticated {
+            return String(localized: "The PC closed the connection after checking the shared secret. Check that it matches the one in NVDA's NVRS settings")
+        }
+        return String(localized: "Connection closed by PC")
     }
 
     private func drainLines(on conn: NWConnection) {
@@ -242,6 +274,18 @@ final class TCPSpeechTransport: SpeechTransport {
                     }
                     sendChallengeResponse(nonce: nonce, on: conn)
                     continue
+                }
+                switch message {
+                case .hello where !authenticated:
+                    // The add-on sends its hello only after accepting the
+                    // secret, and every add-on that challenges sends one.
+                    authenticated = true
+                    attempt = 0
+                    emit(.stateChanged(.connected))
+                case .error(_, let text):
+                    refusal = text.isEmpty ? String(localized: "The PC refused the connection.") : text
+                default:
+                    break
                 }
                 emit(.message(message))
             } else {
