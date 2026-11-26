@@ -59,7 +59,7 @@ struct MenuBarMenu: View {
     private var speakBinding: Binding<Bool> {
         Binding(
             get: { !viewModel.isLocalSpeechMuted },
-            set: { _ in viewModel.toggleLocalMute() }
+            set: { _ in viewModel.toggleLocalMute(announce: true) }
         )
     }
 }

@@ -418,12 +418,18 @@ final class MirrorViewModel: ObservableObject {
         Announce.post(report.headline)
     }
 
-    /// Magic-tap target: mute/unmute local playback without dropping the link.
-    func toggleLocalMute() {
+    /// Mutes or unmutes local playback without dropping the link.
+    ///
+    /// `announce` is for the paths with no focused control to speak the new
+    /// state: magic tap, and the Mac menu, which closes as it is used. The
+    /// on-screen toggle passes false, because VoiceOver speaks its new value
+    /// by itself and an announcement on top clips it.
+    func toggleLocalMute(announce: Bool) {
         isLocalSpeechMuted.toggle()
         if isLocalSpeechMuted {
             renderer.cancelAll()
         }
+        guard announce else { return }
         Announce.post(
             isLocalSpeechMuted
                 ? String(localized: "NVRS speech off")

@@ -10,7 +10,7 @@ struct ContentView: View {
         // Magic tap: the app's one most important toggle, reachable from anywhere.
         navigationForm
             .accessibilityAction(.magicTap) {
-                viewModel.toggleLocalMute()
+                viewModel.toggleLocalMute(announce: true)
             }
         #else
         navigationForm
@@ -103,7 +103,7 @@ struct ContentView: View {
     private var speakBinding: Binding<Bool> {
         Binding(
             get: { !viewModel.isLocalSpeechMuted },
-            set: { _ in viewModel.toggleLocalMute() }
+            set: { _ in viewModel.toggleLocalMute(announce: false) }
         )
     }
 }
