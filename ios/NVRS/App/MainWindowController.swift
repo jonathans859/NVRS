@@ -30,6 +30,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             let root = ContentView()
                 .environmentObject(settings)
                 .environmentObject(viewModel)
+                .environmentObject(viewModel.diagnostics)
+                .environmentObject(viewModel.speechLog)
             let window = ClosableWindow(contentViewController: NSHostingController(rootView: root))
             window.title = "NVRS"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

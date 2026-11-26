@@ -4,17 +4,17 @@ import SwiftUI
 /// diagnostics are: the main screen stays about the connection.
 struct SpeechLogView: View {
     @EnvironmentObject private var settings: SettingsStore
-    @EnvironmentObject private var viewModel: MirrorViewModel
+    @EnvironmentObject private var speechLog: SpeechLog
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    if viewModel.speechLog.isEmpty {
+                    if speechLog.lines.isEmpty {
                         Text("Nothing yet.")
                     } else {
-                        ForEach(viewModel.speechLog) { line in
+                        ForEach(speechLog.lines) { line in
                             Text(line.text)
                         }
                     }

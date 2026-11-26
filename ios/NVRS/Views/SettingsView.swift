@@ -3,7 +3,10 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsStore
-    @EnvironmentObject private var viewModel: MirrorViewModel
+    /// Held, not observed. The view model changes with the connection, and
+    /// Settings only needs it for the test phrase; observing it redrew the
+    /// form under an open menu and moved VoiceOver focus out of it.
+    let viewModel: MirrorViewModel
     @State private var newConnectionName = ""
 
     var body: some View {

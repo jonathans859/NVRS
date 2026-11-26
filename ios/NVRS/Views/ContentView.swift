@@ -71,7 +71,7 @@ struct ContentView: View {
                     }
                     .accessibilityHint("Opens the counters for bytes, lines and speech, and the button that copies them.")
                     NavigationLink("Settings") {
-                        SettingsView()
+                        SettingsView(viewModel: viewModel)
                     }
                 }
             }

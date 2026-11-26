@@ -7,18 +7,14 @@ import UIKit
 import AppKit
 #endif
 
-/// One mirrored line. Carries an identity so the list keeps its place
-/// while new speech arrives at the top.
-struct SpokenLine: Identifiable {
-    let id = UUID()
-    let text: String
-}
-
+/// The connection and what the main screens show. Anything that changes
+/// with every packet lives in `diagnostics` or `speechLog` instead, so the
+/// views observing this object redraw only when something they show changes.
 @MainActor
 final class MirrorViewModel: ObservableObject {
+    let diagnostics = MirrorDiagnostics()
+    let speechLog = SpeechLog()
     @Published private(set) var connectionState: TransportState = .idle
-    /// Everything mirrored so far, newest first, capped at the user's limit.
-    @Published private(set) var speechLog: [SpokenLine] = []
     @Published private(set) var pcSynthDescription: String?
     @Published private(set) var pcConfig: SynthConfig?
     @Published var isConnectEnabled = false
@@ -31,185 +27,16 @@ final class MirrorViewModel: ObservableObject {
     /// NVDA's speech is paused (shift key on the PC).
     @Published private(set) var isSpeechPaused = false
 
-    // Diagnostics
-    @Published private(set) var envelopesReceived = 0
-    @Published private(set) var utterancesStarted = 0
-    @Published private(set) var audioError: String?
+    // Problems and probe results the screens show. The counters behind
+    // Diagnostics live in `diagnostics`.
     /// Why the add-on refused us, or why we refused it: a protocol mismatch
     /// between the two halves. Distinct from a transport failure, because the
     /// fix is "update one side", not "check the network".
     @Published private(set) var compatibilityProblem: String?
-    @Published private(set) var bytesReceived = 0
-    @Published private(set) var linesParsed = 0
-    @Published private(set) var decodeFailures = 0
     /// Pause-shortening spike: last offline-render report, newest first line.
     @Published private(set) var probeReport: [String] = []
     @Published private(set) var isProbing = false
-    /// Times the audio graph was torn down mid-speech and the speech it was
-    /// playing had to be queued again.
-    @Published private(set) var audioResets = 0
-    /// Times a call, Siri or an alarm took the audio session, and times the
-    /// media server restarted under us. Each one dropped queued speech.
-    @Published private(set) var audioInterruptions = 0
-    @Published private(set) var mediaServicesResets = 0
-    /// Keystroke cancels held back so fast typing queues instead of
-    /// swallowing itself.
-    @Published private(set) var typingCancelsHeld = 0
-    /// Utterances that fell back to plain speak() because the render failed.
-    @Published private(set) var trimFallbacks = 0
-    @Published private(set) var lastTrimFailure: String?
-    /// The fallbacks split by cause. A hung render is heard as a stall; a
-    /// voice returning nothing is not. One timeout used to drag several of
-    /// the latter behind it, so the two counts climbing together is the
-    /// signature of a cascade rather than of independent failures.
-    @Published private(set) var trimTimeouts = 0
-    @Published private(set) var trimEmptyRenders = 0
-    /// What a *healthy* render costs. Failures are excluded on purpose: a
-    /// timeout is pinned to the watchdog rather than to the voice, so
-    /// leaving it in hides the slowest render that actually succeeded -
-    /// which is the number a length-scaled timeout has to be sized against.
-    @Published private(set) var successfulRenders = 0
-    @Published private(set) var averageRenderSeconds = 0.0
-    @Published private(set) var slowestRenderSeconds = 0.0
-    /// Length of that slowest successful render, so its cost can be read
-    /// against the size of the text instead of guessed at.
-    @Published private(set) var slowestRenderCharacters = 0
-    /// How long the renderer had been quiet before the last render that
-    /// hung. A cold re-warm predicts a long gap here; anything else
-    /// predicts a short one — which is the whole point of recording it.
-    @Published private(set) var lastTimeoutIdleSeconds: Double?
-    /// Length of the utterance that hung. A long one points at the flat
-    /// timeout cutting off honest work; a short one points at a real stall.
-    @Published private(set) var lastTimeoutCharacters: Int?
-    /// Utterances too long to render, spoken the plain way instead. Says
-    /// how much text is losing pause shortening to the length limit.
-    @Published private(set) var longUtterancesSpokenPlain = 0
-    @Published private(set) var longestPlainCharacters = 0
-    /// Where speech that rendered fine can still go missing: stopped by the
-    /// PC, cut short by the voice, or dropped on the way to the speaker.
-    /// Each one points at a different fix, which is why they are counted
-    /// apart.
-    @Published private(set) var cutOffByCancel = 0
-    @Published private(set) var cutOffByInterrupt = 0
-    @Published private(set) var buffersAfterEnd = 0
-    @Published private(set) var rendersWithBuffersAfterEnd = 0
-    /// Renders that kept going after an early end marker, and were kept
-    /// whole because the renderer waited for them.
-    @Published private(set) var rendersResumedAfterEnd = 0
-    /// What the end grace has to cover: how long the voice went quiet
-    /// after an early end before its audio came back.
-    @Published private(set) var resumeCount = 0
-    @Published private(set) var resumeGapTotal = 0.0
-    @Published private(set) var longestResumeGap = 0.0
-    /// Renders the voice never said it had finished, ended by the backup
-    /// wait instead. Each one cost the full 50 ms the finish signal saves.
-    @Published private(set) var rendersEndedByBackup = 0
-    /// Whether the voice's own "finished" callback could end a render
-    /// instead of the grace: it has to come every time, and never before
-    /// audio that is still on its way.
-    @Published private(set) var voiceFinishMeasured = 0
-    @Published private(set) var voiceFinishSeen = 0
-    @Published private(set) var voiceFinishBeforeAudio = 0
-    @Published private(set) var voiceFinishDelayTotal = 0.0
-    @Published private(set) var longestVoiceFinishDelay = 0.0
-    @Published private(set) var mismatchedBuffers = 0
-    @Published private(set) var reconnectsWhilePlaying = 0
-    /// Rendered audio against the length of the text. A render that says
-    /// only part of its text shows up as a thinnest figure far below the
-    /// average. Short utterances are left out: a single letter is mostly
-    /// silence, so its ratio says nothing about truncation.
-    @Published private(set) var averageAudioPerCharacter = 0.0
-    @Published private(set) var thinnestAudioPerCharacter: Double?
-    @Published private(set) var thinnestAudioCharacters = 0
-    @Published private(set) var thinnestAudioSeconds = 0.0
-    private let audioRatioMinimumCharacters = 20
-    private var totalAudioSeconds = 0.0
-    private var totalAudioCharacters = 0
-    private var totalRenderSeconds = 0.0
     private var probeToken = 0
-
-    /// The diagnostics section as plain lines. One source for both the
-    /// display and the copy button, so what lands in a bug report is
-    /// exactly what was on screen — the probe report does the same.
-    var diagnosticLines: [String] {
-        var lines = [
-            "Bytes \(bytesReceived), lines \(linesParsed), bad \(decodeFailures), received \(envelopesReceived), spoken \(utterancesStarted).",
-        ]
-        if let audioError {
-            lines.append("Audio session error: \(audioError)")
-        }
-        if audioResets > 0 {
-            lines.append("Audio graph reset \(audioResets) times; the speech it was playing was queued again.")
-        }
-        if audioInterruptions + mediaServicesResets > 0 {
-            lines.append("Audio was interrupted \(audioInterruptions) times and the media server restarted \(mediaServicesResets) times; queued speech was dropped each time.")
-        }
-        if typingCancelsHeld > 0 {
-            lines.append("Queued \(typingCancelsHeld) keystroke echoes instead of cutting them off.")
-        }
-        if trimFallbacks > 0 {
-            lines.append("Pause shortening fell back \(trimFallbacks) times. Last reason: \(lastTrimFailure ?? "unknown").")
-            lines.append("Of the failed renders, \(trimTimeouts) hung and \(trimEmptyRenders) came back empty.")
-            var hung: [String] = []
-            if let idle = lastTimeoutIdleSeconds {
-                hung.append(String(format: "quiet for %.1f s", idle))
-            }
-            if let characters = lastTimeoutCharacters {
-                hung.append("\(characters) characters")
-            }
-            if !hung.isEmpty {
-                lines.append("Before the last one hung: \(hung.joined(separator: ", ")).")
-            }
-        }
-        if longUtterancesSpokenPlain > 0 {
-            lines.append("Spoke \(longUtterancesSpokenPlain) utterances the plain way for being too long (longest \(longestPlainCharacters) characters).")
-        }
-        if successfulRenders > 0 {
-            let average = String(format: "%.0f", averageRenderSeconds * 1000)
-            let slowest = String(format: "%.0f", slowestRenderSeconds * 1000)
-            lines.append("Render \(average) ms average, \(slowest) ms slowest (\(slowestRenderCharacters) characters), over \(successfulRenders) successful renders.")
-        }
-        if let thinnest = thinnestAudioPerCharacter {
-            let average = String(format: "%.0f", averageAudioPerCharacter * 1000)
-            let least = String(format: "%.0f", thinnest * 1000)
-            let seconds = String(format: "%.1f", thinnestAudioSeconds)
-            lines.append("Audio \(average) ms per character on average, \(least) ms at the least (\(thinnestAudioCharacters) characters, \(seconds) s).")
-        }
-        if cutOffByCancel + cutOffByInterrupt > 0 {
-            lines.append("The PC cut speech off \(cutOffByCancel) times with a cancel and \(cutOffByInterrupt) times with new speech.")
-        }
-        if rendersResumedAfterEnd > 0 {
-            lines.append("Kept \(rendersResumedAfterEnd) renders going past an early end; that audio used to be cut off.")
-        }
-        if resumeCount > 0 {
-            let average = String(format: "%.0f", resumeGapTotal / Double(resumeCount) * 1000)
-            let longest = String(format: "%.0f", longestResumeGap * 1000)
-            lines.append("Audio came back \(resumeCount) times after an early end, \(average) ms later on average and \(longest) ms at the longest.")
-        }
-        if rendersEndedByBackup > 0 {
-            lines.append("The voice never said it had finished in \(rendersEndedByBackup) renders; the backup wait ended them.")
-        }
-        if voiceFinishMeasured > 0 {
-            let reliable = voiceFinishSeen - voiceFinishBeforeAudio
-            if reliable > 0 {
-                let average = String(format: "%.0f", voiceFinishDelayTotal / Double(reliable) * 1000)
-                let longest = String(format: "%.0f", longestVoiceFinishDelay * 1000)
-                lines.append("The voice said it had finished in \(voiceFinishSeen) of \(voiceFinishMeasured) renders, \(average) ms after its last audio on average and \(longest) ms at the longest. \(voiceFinishBeforeAudio) times, more audio came after it said so.")
-            } else {
-                lines.append("The voice said it had finished in \(voiceFinishSeen) of \(voiceFinishMeasured) renders. \(voiceFinishBeforeAudio) times, more audio came after it said so.")
-            }
-        }
-        if buffersAfterEnd > 0 {
-            lines.append("\(rendersWithBuffersAfterEnd) renders ended early; \(buffersAfterEnd) buffers of audio came after the end and were not played.")
-        }
-        if mismatchedBuffers > 0 {
-            lines.append("Left \(mismatchedBuffers) buffers out of renders for having a different format.")
-        }
-        if reconnectsWhilePlaying > 0 {
-            lines.append("Reconnected the speech player \(reconnectsWhilePlaying) times with audio still queued.")
-        }
-        return lines
-    }
 
     let settings: SettingsStore
     /// One engine for beeps, mirrored speech and the probe alike.
@@ -253,102 +80,43 @@ final class MirrorViewModel: ObservableObject {
         }
         audioSession.onInterruptionBegan = { [weak self] in
             guard let self else { return }
-            self.audioInterruptions += 1
+            self.diagnostics.audioInterruptions += 1
             self.renderer.cancelAll()
             self.audioHost.interrupted()
         }
         audioSession.onMediaServicesReset = { [weak self] in
             guard let self else { return }
-            self.mediaServicesResets += 1
+            self.diagnostics.mediaServicesResets += 1
             self.renderer.cancelAll()
             self.audioHost.recreateEngine()
         }
         renderer.onUtteranceStarted = { [weak self] in
-            self?.utterancesStarted += 1
+            self?.diagnostics.utterancesStarted += 1
         }
         renderer.onTrimFailure = { [weak self] reason in
-            self?.trimFallbacks += 1
-            self?.lastTrimFailure = reason
+            self?.diagnostics.trimFallbacks += 1
+            self?.diagnostics.lastTrimFailure = reason
         }
         renderer.onRenderOutcome = { [weak self] outcome in
-            guard let self else { return }
-            // Late buffers arrive after their own render has been reported,
-            // so they ride on the next outcome, whatever became of it.
-            if outcome.buffersAfterEnd > 0 {
-                self.buffersAfterEnd += outcome.buffersAfterEnd
-                self.rendersWithBuffersAfterEnd += 1
-            }
-            self.mismatchedBuffers += outcome.mismatchedBuffers
-            if outcome.resumedAfterEnd > 0 {
-                self.rendersResumedAfterEnd += 1
-                self.resumeCount += outcome.resumedAfterEnd
-                self.resumeGapTotal += outcome.resumeGapTotal
-                self.longestResumeGap = max(self.longestResumeGap, outcome.longestResumeGap)
-            }
-            if outcome.endedByBackup {
-                self.rendersEndedByBackup += 1
-            }
-            if let finish = outcome.previousVoiceFinish {
-                self.voiceFinishMeasured += 1
-                if let delay = finish.afterLastAudio {
-                    self.voiceFinishSeen += 1
-                    if finish.audioAfterFinish {
-                        self.voiceFinishBeforeAudio += 1
-                    } else {
-                        self.voiceFinishDelayTotal += delay
-                        self.longestVoiceFinishDelay = max(self.longestVoiceFinishDelay, delay)
-                    }
-                }
-            }
-            if outcome.reconnectedWhilePlaying {
-                self.reconnectsWhilePlaying += 1
-            }
-            if outcome.timedOut {
-                self.trimTimeouts += 1
-                self.lastTimeoutIdleSeconds = outcome.idleSeconds
-                self.lastTimeoutCharacters = outcome.characterCount
-                return
-            }
-            if outcome.failure != nil {
-                self.trimEmptyRenders += 1
-                return
-            }
-            self.successfulRenders += 1
-            self.totalRenderSeconds += outcome.renderSeconds
-            self.averageRenderSeconds = self.totalRenderSeconds / Double(self.successfulRenders)
-            if outcome.renderSeconds > self.slowestRenderSeconds {
-                self.slowestRenderSeconds = outcome.renderSeconds
-                self.slowestRenderCharacters = outcome.characterCount
-            }
-            if outcome.characterCount >= self.audioRatioMinimumCharacters {
-                self.totalAudioSeconds += outcome.originalSeconds
-                self.totalAudioCharacters += outcome.characterCount
-                self.averageAudioPerCharacter = self.totalAudioSeconds / Double(self.totalAudioCharacters)
-                let ratio = outcome.originalSeconds / Double(outcome.characterCount)
-                if ratio < self.thinnestAudioPerCharacter ?? .infinity {
-                    self.thinnestAudioPerCharacter = ratio
-                    self.thinnestAudioCharacters = outcome.characterCount
-                    self.thinnestAudioSeconds = outcome.originalSeconds
-                }
-            }
+            self?.diagnostics.record(outcome)
         }
         renderer.onLongUtteranceSpokenPlain = { [weak self] characters in
             guard let self else { return }
-            self.longUtterancesSpokenPlain += 1
-            self.longestPlainCharacters = max(self.longestPlainCharacters, characters)
+            self.diagnostics.longUtterancesSpokenPlain += 1
+            self.diagnostics.longestPlainCharacters = max(self.diagnostics.longestPlainCharacters, characters)
         }
         renderer.onAudioReset = { [weak self] in
-            self?.audioResets += 1
+            self?.diagnostics.audioResets += 1
         }
         renderer.onTypingCancelHeld = { [weak self] in
-            self?.typingCancelsHeld += 1
+            self?.diagnostics.typingCancelsHeld += 1
         }
         renderer.onSpeechCutOff = { [weak self] byCancel in
             guard let self else { return }
             if byCancel {
-                self.cutOffByCancel += 1
+                self.diagnostics.cutOffByCancel += 1
             } else {
-                self.cutOffByInterrupt += 1
+                self.diagnostics.cutOffByInterrupt += 1
             }
         }
         // A connection that died while the app couldn't run shows up as
@@ -562,7 +330,7 @@ final class MirrorViewModel: ObservableObject {
     /// mirrored speech — separates audio problems from transport problems.
     func speakTest() {
         audioSession.speechActivity()
-        audioError = audioSession.lastError
+        diagnostics.audioError = audioSession.lastError
         #if os(macOS)
         let phrase = "NVRS test. Speech on this Mac is working."
         #else
@@ -588,7 +356,7 @@ final class MirrorViewModel: ObservableObject {
         beginProbe(String(localized: "Rendering…"))
         if !silent {
             audioSession.speechActivity()
-            audioError = audioSession.lastError
+            diagnostics.audioError = audioSession.lastError
         }
         let voice = effectiveVoiceIdentifier().flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         renderProbe.run(
@@ -610,7 +378,7 @@ final class MirrorViewModel: ObservableObject {
         guard !isProbing else { return }
         beginProbe(String(localized: "Spelling…"))
         audioSession.speechActivity()
-        audioError = audioSession.lastError
+        diagnostics.audioError = audioSession.lastError
         let voice = effectiveVoiceIdentifier().flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         renderProbe.spell(
             voice: voice,
@@ -698,23 +466,23 @@ final class MirrorViewModel: ObservableObject {
         case .message(let message):
             handle(message)
         case .stats(let bytes, let lines, let failures):
-            bytesReceived = bytes
-            linesParsed = lines
-            decodeFailures = failures
+            diagnostics.bytesReceived = bytes
+            diagnostics.linesParsed = lines
+            diagnostics.decodeFailures = failures
         }
     }
 
     private func handle(_ message: ServerMessage) {
         switch message {
         case .speech(let envelope):
-            envelopesReceived += 1
+            diagnostics.envelopesReceived += 1
             let text = envelope.plainText
             if !text.isEmpty {
                 appendToLog(text)
             }
             if !isLocalSpeechMuted {
                 audioSession.speechActivity()
-                audioError = audioSession.lastError
+                diagnostics.audioError = audioSession.lastError
                 renderer.enqueue(envelope)
             }
         case .cancel:
@@ -797,17 +565,11 @@ final class MirrorViewModel: ObservableObject {
     }
 
     private func appendToLog(_ text: String) {
-        speechLog.insert(SpokenLine(text: text), at: 0)
-        trimSpeechLog()
+        speechLog.append(text, limit: settings.speechLogLimit)
     }
 
-    /// Also runs when the limit setting changes, so lowering it takes
-    /// effect on what is already on screen.
     private func trimSpeechLog() {
-        let limit = max(1, settings.speechLogLimit)
-        if speechLog.count > limit {
-            speechLog.removeLast(speechLog.count - limit)
-        }
+        speechLog.trim(to: settings.speechLogLimit)
     }
 
     private func recordPCVoice(_ config: SynthConfig) {

@@ -29,6 +29,8 @@ struct NVRSApp: App {
             ContentView()
                 .environmentObject(settings)
                 .environmentObject(viewModel)
+                .environmentObject(viewModel.diagnostics)
+                .environmentObject(viewModel.speechLog)
         }
         #else
         // A menu-bar app (LSUIElement): no Dock icon and no window until

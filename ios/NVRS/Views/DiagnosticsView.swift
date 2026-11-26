@@ -3,15 +3,15 @@ import SwiftUI
 /// The counters, out of the way until asked for. Same lines the copy button
 /// puts on the clipboard, so a bug report matches what was on screen.
 struct DiagnosticsView: View {
-    @EnvironmentObject private var viewModel: MirrorViewModel
+    @EnvironmentObject private var diagnostics: MirrorDiagnostics
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    ForEach(viewModel.diagnosticLines.indices, id: \.self) { index in
-                        Text(viewModel.diagnosticLines[index])
+                    ForEach(diagnostics.diagnosticLines.indices, id: \.self) { index in
+                        Text(diagnostics.diagnosticLines[index])
                             .accessibilityAddTraits(.updatesFrequently)
                     }
                 }
@@ -37,6 +37,6 @@ struct DiagnosticsView: View {
     /// build produced these numbers.
     private var statsText: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
-        return (["NVRS stats, build \(build)"] + viewModel.diagnosticLines).joined(separator: "\n")
+        return (["NVRS stats, build \(build)"] + diagnostics.diagnosticLines).joined(separator: "\n")
     }
 }
