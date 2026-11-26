@@ -117,6 +117,12 @@ final class TrimmedUtterancePlayer {
     /// which is what makes the checks race-free.
     private var generation = 0
 
+    /// Paused by the PC (NVDA's shift key). Scheduled audio is held, not lost.
+    private var isPaused = false
+    /// Bumped on pause and resume, so a stall watchdog armed on the other
+    /// side of one does nothing.
+    private var watchEpoch = 0
+
     init(host: AudioEngineHost) {
         self.host = host
         host.onAudioReset { [weak self] in
@@ -171,10 +177,20 @@ final class TrimmedUtterancePlayer {
     /// resume from the same point, which is what makes this a pause rather
     /// than a cancel.
     func setPaused(_ paused: Bool) {
+        guard paused != isPaused else { return }
+        isPaused = paused
+        // A held buffer is not a lost one: the stall watchdogs armed before
+        // the pause stand down, and fresh ones start the clock again on
+        // resume. Left running, a pause of more than ~3 s replayed the
+        // utterance from the start and counted a false audio reset.
+        watchEpoch += 1
         if paused {
             player.pause()
         } else if !isIdle {
             player.play()
+            for utterance in inFlight {
+                watchStall(for: utterance, token: generation)
+            }
         }
     }
 
@@ -303,7 +319,11 @@ final class TrimmedUtterancePlayer {
                 self.progress()
             }
         }
-        player.play()
+        // A render already under way when the PC paused still lands here;
+        // playing it would end the pause.
+        if !isPaused {
+            player.play()
+        }
         watchStall(for: job.utterance, token: token)
         onStarted?()
         onOutcome?(outcome)
@@ -339,9 +359,11 @@ final class TrimmedUtterancePlayer {
     /// queued ahead of it could have played twice over, treat it as lost and
     /// say it again.
     private func watchStall(for utterance: AVSpeechUtterance, token: Int) {
+        guard !isPaused else { return }
         let deadline = scheduledSeconds + 3.0
+        let epoch = watchEpoch
         DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak self] in
-            guard let self, token == self.generation else { return }
+            guard let self, token == self.generation, epoch == self.watchEpoch else { return }
             guard self.inFlight.contains(where: { $0 === utterance }) else { return }
             self.recoverFromAudioReset()
         }
