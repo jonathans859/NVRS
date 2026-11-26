@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 /// A PC-side voice observed in synthConfig messages, optionally mapped to
@@ -194,10 +195,15 @@ final class SettingsStore: ObservableObject {
         return connection
     }
 
+    /// Fires after `select` has filled the fields, so a live connection can
+    /// move to the PC the user just picked instead of staying on the old one.
+    let connectionSelected = PassthroughSubject<Void, Never>()
+
     func select(_ connection: SavedConnection) {
         host = connection.host
         port = connection.port
         secret = KeychainHelper.loadSecret(forConnection: connection.id)
+        connectionSelected.send()
     }
 
     func deleteSavedConnections(atOffsets offsets: IndexSet) {

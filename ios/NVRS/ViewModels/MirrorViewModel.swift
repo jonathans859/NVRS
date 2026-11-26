@@ -219,6 +219,11 @@ final class MirrorViewModel: ObservableObject {
     private let soundPlayer = SoundPlayer()
     private let audioSession = AudioSessionController()
     private var transport: SpeechTransport?
+    /// Where the live transport points. The settings fields can be edited
+    /// without reconnecting, so they are not a reliable answer to "connected
+    /// to what".
+    @Published private(set) var connectedHost: String?
+    private var connectedPort: Int?
     private var cancellables: Set<AnyCancellable> = []
 
     init(settings: SettingsStore) {
@@ -388,6 +393,17 @@ final class MirrorViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+        // Picking a saved connection means "talk to that PC now". Edits to
+        // the fields do not reconnect on every keystroke; the status names
+        // the host actually in use, so a stale one is visible.
+        settings.connectionSelected
+            .sink { [weak self] in
+                guard let self, self.isConnectEnabled,
+                      self.connectedHost != self.settings.host || self.connectedPort != self.settings.port
+                else { return }
+                self.reconnect()
+            }
+            .store(in: &cancellables)
         if settings.autoConnect, !settings.host.isEmpty {
             connect()
         }
@@ -496,6 +512,8 @@ final class MirrorViewModel: ObservableObject {
             }
         }
         transport = tcp
+        connectedHost = settings.host
+        connectedPort = settings.port
         isConnectEnabled = true
         tcp.start()
         audioSession.setKeepAliveWanted(settings.keepAliveInBackground)
@@ -519,6 +537,8 @@ final class MirrorViewModel: ObservableObject {
     private func disconnectTransportOnly() {
         transport?.stop()
         transport = nil
+        connectedHost = nil
+        connectedPort = nil
     }
 
     /// Drops the current connection and builds a fresh one, even while it
@@ -802,16 +822,17 @@ final class MirrorViewModel: ObservableObject {
     // MARK: - Status text
 
     var statusSentence: String {
+        let host = connectedHost ?? settings.host
         switch connectionState {
         case .idle:
             return String(localized: "Not connected.")
         case .connecting:
-            return String(localized: "Connecting to \(settings.host)…")
+            return String(localized: "Connecting to \(host)…")
         case .connected:
             if let pcSynthDescription {
-                return String(localized: "Connected to \(settings.host). PC voice: \(pcSynthDescription).")
+                return String(localized: "Connected to \(host). PC voice: \(pcSynthDescription).")
             }
-            return String(localized: "Connected to \(settings.host).")
+            return String(localized: "Connected to \(host).")
         case .waiting(let reason):
             return String(localized: "Waiting for network: \(reason)")
         case .disconnected(let reason):
