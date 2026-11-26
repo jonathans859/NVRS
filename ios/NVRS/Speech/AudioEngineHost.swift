@@ -14,10 +14,12 @@ import AVFoundation
 /// So: one engine, kept running while the app wants audio at all, and
 /// stopping it always stops the player nodes first. Main-thread only.
 final class AudioEngineHost {
-    private let engine = AVAudioEngine()
+    /// Replaced only when the media server restarts; see `recreateEngine`.
+    private var engine = AVAudioEngine()
     private var connected: [ObjectIdentifier: AVAudioFormat] = [:]
     private var nodes: [AVAudioPlayerNode] = []
     private var wantsRunning = false
+    private var configurationObserver: NSObjectProtocol?
 
     var isRunning: Bool { engine.isRunning }
 
@@ -31,16 +33,56 @@ final class AudioEngineHost {
     }
 
     init() {
-        // A route change (headphones, a call, the session reconfiguring its
-        // IO buffer) stops the engine and drops its connections. Without this
-        // the app just goes quiet until something restarts it.
-        NotificationCenter.default.addObserver(
+        observeConfigurationChanges()
+    }
+
+    /// A route change (headphones, a call, the session reconfiguring its IO
+    /// buffer) stops the engine and drops its connections. Without this the
+    /// app just goes quiet until something restarts it.
+    private func observeConfigurationChanges() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: .main
         ) { [weak self] _ in
             self?.rebuild()
         }
+    }
+
+    /// After a media-services reset every audio object the app holds is
+    /// invalid, the engine included, so a restart is not enough. Builds a
+    /// fresh engine and moves the player nodes onto it. Does not start it:
+    /// the session has to be set up again first, and whoever needs audio
+    /// next starts the engine as usual.
+    func recreateEngine() {
+        let old = engine
+        for node in nodes {
+            node.stop()
+            old.detach(node)
+        }
+        old.stop()
+        engine = AVAudioEngine()
+        observeConfigurationChanges()
+        for node in nodes {
+            engine.attach(node)
+            if let format = connected[ObjectIdentifier(node)] {
+                engine.connect(node, to: engine.mainMixerNode, format: format)
+            }
+        }
+    }
+
+    /// Stops the nodes and the engine after the system took the session
+    /// away, without dropping the wish to run: the next start brings it back.
+    /// A node left in its playing state across a stop it did not see comes
+    /// back with its completion callbacks broken.
+    func interrupted() {
+        for node in nodes {
+            node.stop()
+        }
+        engine.stop()
     }
 
     /// The engine stops *itself* on a configuration change, so a still-running

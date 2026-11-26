@@ -48,6 +48,10 @@ final class MirrorViewModel: ObservableObject {
     /// Times the audio graph was torn down mid-speech and the speech it was
     /// playing had to be queued again.
     @Published private(set) var audioResets = 0
+    /// Times a call, Siri or an alarm took the audio session, and times the
+    /// media server restarted under us. Each one dropped queued speech.
+    @Published private(set) var audioInterruptions = 0
+    @Published private(set) var mediaServicesResets = 0
     /// Keystroke cancels held back so fast typing queues instead of
     /// swallowing itself.
     @Published private(set) var typingCancelsHeld = 0
@@ -136,6 +140,9 @@ final class MirrorViewModel: ObservableObject {
         }
         if audioResets > 0 {
             lines.append("Audio graph reset \(audioResets) times; the speech it was playing was queued again.")
+        }
+        if audioInterruptions + mediaServicesResets > 0 {
+            lines.append("Audio was interrupted \(audioInterruptions) times and the media server restarted \(mediaServicesResets) times; queued speech was dropped each time.")
         }
         if typingCancelsHeld > 0 {
             lines.append("Queued \(typingCancelsHeld) keystroke echoes instead of cutting them off.")
@@ -239,6 +246,18 @@ final class MirrorViewModel: ObservableObject {
         audioSession.stopSilentEngine = { [weak self] in
             self?.renderer.stopAudioKeepAlive()
         }
+        audioSession.onInterruptionBegan = { [weak self] in
+            guard let self else { return }
+            self.audioInterruptions += 1
+            self.renderer.cancelAll()
+            self.audioHost.interrupted()
+        }
+        audioSession.onMediaServicesReset = { [weak self] in
+            guard let self else { return }
+            self.mediaServicesResets += 1
+            self.renderer.cancelAll()
+            self.audioHost.recreateEngine()
+        }
         renderer.onUtteranceStarted = { [weak self] in
             self?.utterancesStarted += 1
         }
@@ -337,6 +356,9 @@ final class MirrorViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                // An interruption whose end was never reported left the
+                // session down; coming back to the app is the way back.
+                self?.audioSession.resumeIfInterrupted()
                 self?.reconnectAfterForeground()
             }
         }
