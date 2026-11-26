@@ -95,6 +95,22 @@ final class MirrorDiagnostics: ObservableObject {
     @Published var thinnestAudioCharacters = 0
     @Published var thinnestAudioSeconds = 0.0
     private let audioRatioMinimumCharacters = 20
+    /// How loud rendered speech comes out, for matching it to the system
+    /// path, which is audibly louder. Peaks say how much a boost could add
+    /// before clipping; the speech level says how loud it actually is.
+    /// Renders below full volume are counted, because their figures are
+    /// lower for that reason alone.
+    @Published var levelRenders = 0
+    @Published var rendersBelowFullVolume = 0
+    @Published var loudestPeakDB = -Double.infinity
+    @Published var averagePeakDB = -Double.infinity
+    @Published var averageSpeechLevelDB = -Double.infinity
+    @Published var lastRenderChannels: UInt32 = 0
+    @Published var lastMixerChannels: UInt32 = 0
+    @Published var lastRenderSampleRate = 0.0
+    private var peakDBTotal = 0.0
+    private var speechLevelDBTotal = 0.0
+    private var speechLevelRenders = 0
     private var totalAudioSeconds = 0.0
     private var totalAudioCharacters = 0
     private var totalRenderSeconds = 0.0
@@ -142,6 +158,20 @@ final class MirrorDiagnostics: ObservableObject {
             let average = String(format: "%.0f", averageRenderSeconds * 1000)
             let slowest = String(format: "%.0f", slowestRenderSeconds * 1000)
             lines.append("Render \(average) ms average, \(slowest) ms slowest (\(slowestRenderCharacters) characters), over \(successfulRenders) successful renders.")
+        }
+        if levelRenders > 0 {
+            let loudest = String(format: "%.1f", loudestPeakDB)
+            let peak = String(format: "%.1f", averagePeakDB)
+            var line = "Rendered speech peaks at \(loudest) dBFS at the loudest, \(peak) dBFS on average"
+            if averageSpeechLevelDB.isFinite {
+                line += ", and speaks at \(String(format: "%.1f", averageSpeechLevelDB)) dBFS on average"
+            }
+            line += ", over \(levelRenders) renders (\(rendersBelowFullVolume) below full volume)."
+            lines.append(line)
+            if lastMixerChannels > 0 {
+                let channels = lastRenderChannels == 1 ? "Mono" : "\(lastRenderChannels)-channel"
+                lines.append("\(channels) \(Int(lastRenderSampleRate)) Hz speech into a \(lastMixerChannels)-channel mixer.")
+            }
         }
         if let thinnest = thinnestAudioPerCharacter {
             let average = String(format: "%.0f", averageAudioPerCharacter * 1000)
@@ -235,6 +265,7 @@ final class MirrorDiagnostics: ObservableObject {
             slowestRenderSeconds = outcome.renderSeconds
             slowestRenderCharacters = outcome.characterCount
         }
+        recordLevel(outcome)
         if outcome.characterCount >= audioRatioMinimumCharacters {
             totalAudioSeconds += outcome.originalSeconds
             totalAudioCharacters += outcome.characterCount
@@ -245,6 +276,28 @@ final class MirrorDiagnostics: ObservableObject {
                 thinnestAudioCharacters = outcome.characterCount
                 thinnestAudioSeconds = outcome.originalSeconds
             }
+        }
+    }
+
+    private func recordLevel(_ outcome: TrimmedUtterancePlayer.Outcome) {
+        let analysis = outcome.analysis
+        guard analysis.peakDB.isFinite else { return }
+        levelRenders += 1
+        if outcome.volume < 0.995 {
+            rendersBelowFullVolume += 1
+        }
+        loudestPeakDB = max(loudestPeakDB, analysis.peakDB)
+        peakDBTotal += analysis.peakDB
+        averagePeakDB = peakDBTotal / Double(levelRenders)
+        if analysis.speechLevelDB.isFinite {
+            speechLevelRenders += 1
+            speechLevelDBTotal += analysis.speechLevelDB
+            averageSpeechLevelDB = speechLevelDBTotal / Double(speechLevelRenders)
+        }
+        lastRenderChannels = outcome.channels
+        lastRenderSampleRate = outcome.sampleRate
+        if outcome.mixerChannels > 0 {
+            lastMixerChannels = outcome.mixerChannels
         }
     }
 }

@@ -199,6 +199,7 @@ final class OfflineRenderProbe {
         lines.append("Audio length: \(ms(outcome.originalSeconds)).")
         lines.append("Render time: \(ms(outcome.renderSeconds)) — \(ratio(outcome.originalSeconds, outcome.renderSeconds)) times real time.")
         lines.append("Noise floor: \(dB(analysis.noiseFloorDB)). Silence threshold: minus 50 dBFS.")
+        lines.append("Loudest peak: \(dB(analysis.peakDB)). Speech level: \(dB(analysis.speechLevelDB)).")
         if analysis.noiseFloorDB > -55, analysis.noiseFloorDB.isFinite {
             lines.append("Warning: the noise floor is close to the threshold, so pause lengths may be split and under-reported.")
         }

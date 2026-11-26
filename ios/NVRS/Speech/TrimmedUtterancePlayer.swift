@@ -49,6 +49,12 @@ final class TrimmedUtterancePlayer {
         /// This render's format differed from the last one while audio was
         /// still scheduled, so the node was reconnected under it.
         var reconnectedWhilePlaying = false
+        /// Channels of the mixer this render was played into, next to
+        /// `channels` of the render itself.
+        var mixerChannels: AVAudioChannelCount = 0
+        /// The utterance's own volume, so a level reading can be told apart
+        /// from a volume setting below 100 percent.
+        var volume: Float = 1
     }
 
     /// How far ahead of playback we are willing to run. Depth one was too
@@ -255,6 +261,7 @@ final class TrimmedUtterancePlayer {
         outcome.timedOut = result.timedOut
         outcome.idleSeconds = result.idleSeconds
         outcome.characterCount = job.utterance.speechString.count
+        outcome.volume = job.utterance.volume
         outcome.buffersAfterEnd = result.buffersAfterEnd
         outcome.mismatchedBuffers = result.mismatchedBuffers
         outcome.resumedAfterEnd = result.resumedAfterEnd
@@ -296,6 +303,7 @@ final class TrimmedUtterancePlayer {
             fail(reason: failure, from: job)
             return
         }
+        outcome.mixerChannels = host.mixerOutputChannels
 
         // Explicit breaks are the sender's, not the voice's; shorten them
         // only when the user asked for all pauses (the driver rate-scales

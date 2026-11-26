@@ -23,6 +23,14 @@ final class AudioEngineHost {
 
     var isRunning: Bool { engine.isRunning }
 
+    /// What every player node is mixed down to. A mono voice going into a
+    /// two-channel mixer is the first suspect for rendered speech sounding
+    /// quieter than the system voice: a centred mono source is commonly
+    /// spread at -3 dB per side.
+    var mixerOutputChannels: AVAudioChannelCount {
+        engine.mainMixerNode.outputFormat(forBus: 0).channelCount
+    }
+
     private var resetHandlers: [() -> Void] = []
 
     /// Called only when the engine actually went down and took its scheduled

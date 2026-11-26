@@ -60,6 +60,12 @@ struct SilenceTrimmer {
         /// Median level of the quiet windows. Near the threshold means the
         /// threshold, not the voice, is deciding what counts as a pause.
         var noiseFloorDB: Double = -.infinity
+        /// Loudest single sample. How much headroom a gain on the rendered
+        /// path would have before it clips.
+        var peakDB: Double = -.infinity
+        /// RMS over the windows that are not silence: how loud the speech
+        /// itself is, without the pauses dragging the figure down.
+        var speechLevelDB: Double = -.infinity
     }
 
     // MARK: - Analysis
@@ -76,6 +82,9 @@ struct SilenceTrimmer {
         let threshold = pow(10.0, thresholdDB / 20.0)
         var quiet: [Bool] = []
         var quietLevels: [Double] = []
+        var peak: Float = 0
+        var speechSum = 0.0
+        var speechSamples = 0
         quiet.reserveCapacity(totalFrames / windowFrames + 1)
 
         var start = 0
@@ -85,6 +94,7 @@ struct SilenceTrimmer {
             for channel in 0..<channels {
                 let samples = data[channel]
                 for index in start..<end {
+                    peak = max(peak, abs(samples[index]))
                     let value = Double(samples[index])
                     sum += value * value
                 }
@@ -92,13 +102,24 @@ struct SilenceTrimmer {
             let rms = (sum / Double((end - start) * channels)).squareRoot()
             let isQuiet = rms < threshold
             quiet.append(isQuiet)
-            if isQuiet { quietLevels.append(rms) }
+            if isQuiet {
+                quietLevels.append(rms)
+            } else {
+                speechSum += sum
+                speechSamples += (end - start) * channels
+            }
             start = end
         }
 
         var analysis = Analysis()
         analysis.totalSeconds = Double(totalFrames) / sampleRate
         analysis.noiseFloorDB = Self.medianDB(of: quietLevels)
+        if peak > 0 {
+            analysis.peakDB = 20 * log10(Double(peak))
+        }
+        if speechSamples > 0, speechSum > 0 {
+            analysis.speechLevelDB = 10 * log10(speechSum / Double(speechSamples))
+        }
 
         let minFrames = Int(minPauseSeconds * sampleRate)
         var runStart: Int?

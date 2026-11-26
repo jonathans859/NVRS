@@ -34,6 +34,14 @@ final class SilenceTrimmerTests: XCTestCase {
         XCTAssertEqual(analysis.trailingSeconds, 0)
     }
 
+    /// A 0.5 sine peaks at -6 dBFS and has an RMS of -9 dBFS. The level
+    /// must come from the tone alone: counting the pause would drag it down.
+    func testMeasuresPeakAndSpeechLevelWithoutThePause() {
+        let analysis = SilenceTrimmer().analyze(speechWithPause())
+        XCTAssertEqual(analysis.peakDB, -6.02, accuracy: 0.1)
+        XCTAssertEqual(analysis.speechLevelDB, -9.03, accuracy: 0.1)
+    }
+
     func testAllModeShortensThePauseByTheFactor() {
         let trimmed = SilenceTrimmer().trimmed(speechWithPause(), mode: .all, factor: 0.5)
         // 0.4 s of tone survives whole; the 0.2 s pause keeps half.
