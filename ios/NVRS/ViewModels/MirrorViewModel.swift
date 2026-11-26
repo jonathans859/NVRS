@@ -260,8 +260,12 @@ final class MirrorViewModel: ObservableObject {
 
     func connect() {
         disconnectTransportOnly()
+        // A new attempt starts with a clean slate; the add-on says again if
+        // it still has a problem with us.
+        compatibilityProblem = nil
         guard !settings.host.isEmpty, settings.port > 0, settings.port <= 65535 else {
-            connectionState = .disconnected("Host and port are not configured")
+            // Nothing retries this, so the status must not say it does.
+            connectionState = .refused(String(localized: "Enter the PC's address and port in Settings."))
             return
         }
         let tcp = TCPSpeechTransport(
@@ -603,7 +607,7 @@ final class MirrorViewModel: ObservableObject {
             }
             return String(localized: "Disconnected. Retrying automatically.")
         case .refused(let reason):
-            return String(localized: "Stopped trying: \(reason)")
+            return String(localized: "Not connected: \(reason)")
         }
     }
 }

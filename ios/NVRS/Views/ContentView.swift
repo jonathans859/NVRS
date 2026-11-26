@@ -24,6 +24,11 @@ struct ContentView: View {
                 Section {
                     Text(viewModel.statusSentence)
                         .accessibilityAddTraits(.updatesFrequently)
+                    if let problem = viewModel.compatibilityProblem {
+                        // Spoken once when it happens; kept here so it can be
+                        // read again after the speech has gone by.
+                        Text(problem)
+                    }
                     if viewModel.isSpeechPaused {
                         Text("Speech paused on the PC.")
                             .accessibilityAddTraits(.updatesFrequently)

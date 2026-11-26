@@ -10,6 +10,9 @@ struct MenuBarMenu: View {
 
     var body: some View {
         Text(viewModel.statusSentence)
+        if let problem = viewModel.compatibilityProblem {
+            Text(problem)
+        }
         if viewModel.isSpeechPaused {
             Text("Speech paused on the PC.")
         }
