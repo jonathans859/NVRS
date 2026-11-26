@@ -12,16 +12,22 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                TextField("Tailscale IP or hostname", text: $settings.host)
-                    .hostFieldTraits()
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("PC address")
-                    .accessibilityHint("The PC's Tailscale IP or MagicDNS name.")
-                TextField("Port", value: $settings.port, format: .number.grouping(.never))
-                    .numberFieldTraits()
-                    .accessibilityHint("Must match the port in NVDA's NVRS settings. Default 6877.")
-                SecureField("Shared secret", text: $settings.secret)
-                    .accessibilityHint("Must match the shared secret set in NVDA's NVRS settings panel.")
+                FieldRow("PC address") {
+                    TextField("Tailscale IP or hostname", text: $settings.host)
+                        .hostFieldTraits()
+                        .autocorrectionDisabled()
+                        .accessibilityLabel("PC address")
+                        .accessibilityHint("The PC's Tailscale IP or MagicDNS name.")
+                }
+                FieldRow("Port") {
+                    TextField("Port", value: $settings.port, format: .number.grouping(.never))
+                        .numberFieldTraits()
+                        .accessibilityHint("Must match the port in NVDA's NVRS settings. Default 6877.")
+                }
+                FieldRow("Shared secret") {
+                    SecureField("Shared secret", text: $settings.secret)
+                        .accessibilityHint("Must match the shared secret set in NVDA's NVRS settings panel.")
+                }
                 TextField("Name (optional)", text: $newConnectionName)
                     .accessibilityHint("A friendly name for the saved connection, such as PC. Leave empty to list it by address.")
                 Button("Add to saved connections") {
@@ -150,30 +156,25 @@ struct SettingsView: View {
     }
 
     /// In steps of five percent, so the arrow keys and VoiceOver's
-    /// adjustments land on round numbers. The adjustable action is explicit
-    /// because the slider's own may not honour the step.
+    /// adjustments land on round numbers.
     private var rateSlider: some View {
-        Slider(value: $settings.baseRate, in: 0.1...1.0, step: 0.05) {
-            Text("Speech rate")
-        }
-        .accessibilityValue("\(ratePercent) percent")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment:
-                stepRate(up: true)
-            case .decrement:
-                stepRate(up: false)
-            @unknown default:
-                break
-            }
-        }
+        LabeledSlider(
+            "Speech rate",
+            value: $settings.baseRate,
+            in: 0.1...1.0,
+            step: 0.05,
+            valueText: String(localized: "\(ratePercent) percent"),
+            adjust: stepRate(up:)
+        )
     }
 
     /// The same rate, typed instead of stepped.
     private var rateField: some View {
-        TextField("Rate in percent", value: ratePercentBinding, format: .number.grouping(.never))
-            .numberFieldTraits()
-            .accessibilityHint("Speech rate from 10 to 100 percent. The default is 50.")
+        FieldRow("Rate in percent") {
+            TextField("Rate in percent", value: ratePercentBinding, format: .number.grouping(.never))
+                .numberFieldTraits()
+                .accessibilityHint("Speech rate from 10 to 100 percent. The default is 50.")
+        }
     }
 
     private var ratePercent: Int {
@@ -203,20 +204,26 @@ struct SettingsView: View {
     }
 
     private var pitchSlider: some View {
-        Slider(value: $settings.basePitch, in: 0.5...2.0) {
-            Text("Pitch")
-        }
-        .accessibilityValue("\(Int(settings.basePitch * 100)) percent")
+        LabeledSlider(
+            "Pitch",
+            value: $settings.basePitch,
+            in: 0.5...2.0,
+            adjustStep: 0.05,
+            valueText: String(localized: "\(Int((settings.basePitch * 100).rounded())) percent")
+        )
     }
 
     /// How much of each pause survives. Tunable in the field on purpose:
     /// the right value is a matter of taste, and a TestFlight round trip
     /// costs ten minutes.
     private var pauseFactorSlider: some View {
-        Slider(value: $settings.pauseFactor, in: 0.1...1.0, step: 0.05) {
-            Text("Pause length")
-        }
-        .accessibilityValue("\(Int(settings.pauseFactor * 100)) percent of the original")
+        LabeledSlider(
+            "Pause length",
+            value: $settings.pauseFactor,
+            in: 0.1...1.0,
+            step: 0.05,
+            valueText: String(localized: "\(Int((settings.pauseFactor * 100).rounded())) percent of the original")
+        )
     }
 
     /// How long a text may be and still be shortened. Rendering is batch —
@@ -225,10 +232,13 @@ struct SettingsView: View {
     /// worth. Where that lies depends on the device and the voice, so it is
     /// here rather than baked in.
     private var pauseLimitSlider: some View {
-        Slider(value: pauseLimitBinding, in: 200...6000, step: 200) {
-            Text("Longest text to shorten")
-        }
-        .accessibilityValue("\(settings.pauseCharacterLimit) characters")
+        LabeledSlider(
+            "Longest text to shorten",
+            value: pauseLimitBinding,
+            in: 200...6000,
+            step: 200,
+            valueText: String(localized: "\(settings.pauseCharacterLimit) characters")
+        )
     }
 
     private var pauseLimitBinding: Binding<Double> {
@@ -239,10 +249,13 @@ struct SettingsView: View {
     }
 
     private var logLimitSlider: some View {
-        Slider(value: logLimitBinding, in: 10...500, step: 10) {
-            Text("Lines to keep")
-        }
-        .accessibilityValue("\(settings.speechLogLimit) lines")
+        LabeledSlider(
+            "Lines to keep",
+            value: logLimitBinding,
+            in: 10...500,
+            step: 10,
+            valueText: String(localized: "\(settings.speechLogLimit) lines")
+        )
     }
 
     private var logLimitBinding: Binding<Double> {
@@ -253,10 +266,128 @@ struct SettingsView: View {
     }
 
     private var volumeSlider: some View {
-        Slider(value: $settings.baseVolume, in: 0.0...1.0) {
-            Text("Volume")
+        LabeledSlider(
+            "Volume",
+            value: $settings.baseVolume,
+            in: 0.0...1.0,
+            adjustStep: 0.05,
+            valueText: String(localized: "\(Int((settings.baseVolume * 100).rounded())) percent")
+        )
+    }
+}
+
+/// A slider with its name and current value drawn above it. iOS never draws
+/// a Slider's own label, and without this a low-vision user saw six
+/// anonymous sliders.
+///
+/// The row is one VoiceOver element that carries the label, the value and
+/// the adjustment itself. Captioning a slider that also has its own
+/// accessibility label gets it announced twice (KeyBridge, 2026-08), and
+/// hiding the caption does not reliably stop that.
+private struct LabeledSlider: View {
+    let title: LocalizedStringKey
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    /// Snaps the slider for touch. Nil leaves it continuous.
+    let step: Double?
+    /// One VoiceOver swipe, and one arrow-key press.
+    let adjustStep: Double
+    let valueText: String
+    /// Replaces the plain step, for a row with its own stepping rule.
+    let adjust: ((Bool) -> Void)?
+
+    init(
+        _ title: LocalizedStringKey,
+        value: Binding<Double>,
+        in range: ClosedRange<Double>,
+        step: Double? = nil,
+        adjustStep: Double? = nil,
+        valueText: String,
+        adjust: ((Bool) -> Void)? = nil
+    ) {
+        self.title = title
+        _value = value
+        self.range = range
+        self.step = step
+        self.adjustStep = adjustStep ?? step ?? (range.upperBound - range.lowerBound) / 20
+        self.valueText = valueText
+        self.adjust = adjust
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(valueText)
+                    .foregroundStyle(.secondary)
+            }
+            slider
+                .labelsHidden()
         }
-        .accessibilityValue("\(Int(settings.baseVolume * 100)) percent")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(valueText)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                move(up: true)
+            case .decrement:
+                move(up: false)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var slider: some View {
+        if let step {
+            Slider(value: $value, in: range, step: step) { Text(title) }
+        } else {
+            Slider(value: $value, in: range) { Text(title) }
+        }
+    }
+
+    /// Rounded back onto the step grid, or repeated steps drift (0.7000000001)
+    /// and the spoken value stops matching the stored one.
+    private func move(up: Bool) {
+        if let adjust {
+            adjust(up)
+            return
+        }
+        let next = value + (up ? adjustStep : -adjustStep)
+        let snapped = (next / adjustStep).rounded() * adjustStep
+        value = min(max(snapped, range.lowerBound), range.upperBound)
+    }
+}
+
+/// A text field with its name kept visible once it has a value: on iOS a
+/// placeholder disappears as soon as something is typed, leaving a bare
+/// number. The field keeps its own accessibility label, so the caption is
+/// hidden from VoiceOver and the row stays one swipe stop. macOS forms draw
+/// a field's title already.
+private struct FieldRow<Field: View>: View {
+    let title: LocalizedStringKey
+    let field: Field
+
+    init(_ title: LocalizedStringKey, @ViewBuilder field: () -> Field) {
+        self.title = title
+        self.field = field()
+    }
+
+    var body: some View {
+        #if os(iOS)
+        HStack {
+            Text(title)
+                .accessibilityHidden(true)
+            Spacer()
+            field
+                .multilineTextAlignment(.trailing)
+        }
+        #else
+        field
+        #endif
     }
 }
 
