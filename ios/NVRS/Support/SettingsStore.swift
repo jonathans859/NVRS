@@ -1,6 +1,12 @@
 import AVFoundation
 import Combine
 import Foundation
+import Security
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// A PC-side voice observed in synthConfig messages, optionally mapped to
 /// a specific iPhone voice.
@@ -45,14 +51,40 @@ final class SettingsStore: ObservableObject {
     }
 
     @Published var secret: String {
-        didSet {
-            KeychainHelper.saveSecret(secret)
-            // Editing the secret while a saved connection is selected
-            // updates that connection's copy too.
-            if let current = savedConnections.first(where: isCurrent) {
-                KeychainHelper.saveSecret(secret, forConnection: current.id)
-            }
+        didSet { scheduleSecretSave() }
+    }
+
+    /// Why the secret could not be stored, shown under the connection
+    /// fields. Nil while the keychain has the current value.
+    @Published private(set) var secretSaveError: String?
+
+    private var secretSaveWork: DispatchWorkItem?
+
+    /// Typing the secret used to write the keychain on every keystroke. The
+    /// write now waits until typing pauses, and `saveSecretNow` runs it at
+    /// once when it cannot wait (the app going to the background).
+    private func scheduleSecretSave() {
+        secretSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.saveSecretNow()
         }
+        secretSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    func saveSecretNow() {
+        guard let work = secretSaveWork else { return }
+        work.cancel()
+        secretSaveWork = nil
+        var status = KeychainHelper.saveSecret(secret)
+        // Editing the secret while a saved connection is selected updates
+        // that connection's copy too.
+        if status == errSecSuccess, let current = savedConnections.first(where: isCurrent) {
+            status = KeychainHelper.saveSecret(secret, forConnection: current.id)
+        }
+        secretSaveError = status == errSecSuccess
+            ? nil
+            : String(localized: "The shared secret could not be saved: \(KeychainHelper.describe(status))")
     }
 
     @Published var autoConnect: Bool {
@@ -171,6 +203,18 @@ final class SettingsStore: ObservableObject {
         } else {
             savedConnections = []
         }
+        // A secret typed just before leaving the app must not wait for a
+        // timer that may never run.
+        #if os(iOS)
+        let leaving = UIApplication.willResignActiveNotification
+        #else
+        let leaving = NSApplication.willTerminateNotification
+        #endif
+        NotificationCenter.default.addObserver(forName: leaving, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.saveSecretNow()
+            }
+        }
     }
 
     /// The host and port currently in the fields, trimmed, or nil when they
@@ -193,7 +237,10 @@ final class SettingsStore: ObservableObject {
         guard var connection = connectionToSave else { return nil }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         connection.name = trimmedName.isEmpty ? nil : trimmedName
-        KeychainHelper.saveSecret(secret, forConnection: connection.id)
+        let status = KeychainHelper.saveSecret(secret, forConnection: connection.id)
+        if status != errSecSuccess {
+            secretSaveError = String(localized: "The shared secret could not be saved: \(KeychainHelper.describe(status))")
+        }
         savedConnections.append(connection)
         return connection
     }
@@ -203,6 +250,9 @@ final class SettingsStore: ObservableObject {
     let connectionSelected = PassthroughSubject<Void, Never>()
 
     func select(_ connection: SavedConnection) {
+        // An edit still waiting to be written belongs to the connection
+        // being left; write it before the fields change under it.
+        saveSecretNow()
         host = connection.host
         port = connection.port
         secret = KeychainHelper.loadSecret(forConnection: connection.id)

@@ -28,6 +28,9 @@ struct SettingsView: View {
                     SecureField("Shared secret", text: $settings.secret)
                         .accessibilityHint("Must match the shared secret set in NVDA's NVRS settings panel.")
                 }
+                if let error = settings.secretSaveError {
+                    Text(error)
+                }
                 TextField("Name (optional)", text: $newConnectionName)
                     .accessibilityHint("A friendly name for the saved connection, such as PC. Leave empty to list it by address.")
                 Button("Add to saved connections") {

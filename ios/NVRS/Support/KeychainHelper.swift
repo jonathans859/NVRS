@@ -26,7 +26,8 @@ enum KeychainHelper {
         return query
     }
 
-    static func saveSecret(_ value: String) {
+    @discardableResult
+    static func saveSecret(_ value: String) -> OSStatus {
         save(value, account: activeAccount)
     }
 
@@ -34,8 +35,17 @@ enum KeychainHelper {
         load(account: activeAccount)
     }
 
-    static func saveSecret(_ value: String, forConnection id: String) {
+    @discardableResult
+    static func saveSecret(_ value: String, forConnection id: String) -> OSStatus {
         save(value, account: savedAccount(id))
+    }
+
+    /// Words for a failed save, for the Settings screen.
+    static func describe(_ status: OSStatus) -> String {
+        if let message = SecCopyErrorMessageString(status, nil) as String? {
+            return message
+        }
+        return String(localized: "error \(Int(status))")
     }
 
     static func loadSecret(forConnection id: String) -> String {
@@ -46,15 +56,22 @@ enum KeychainHelper {
         SecItemDelete(baseQuery(account: savedAccount(id)) as CFDictionary)
     }
 
-    private static func save(_ value: String, account: String) {
-        let data = Data(value.utf8)
+    /// Updates the item in place, adding it only when there is none yet. It
+    /// used to delete and then add, ignoring both results, so a failed add
+    /// lost the secret without a word. Returns `errSecSuccess` or the failure.
+    private static func save(_ value: String, account: String) -> OSStatus {
         let query = baseQuery(account: account)
-        SecItemDelete(query as CFDictionary)
-        guard !value.isEmpty else { return }
-        var attributes = query
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(attributes as CFDictionary, nil)
+        guard !value.isEmpty else {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecItemNotFound ? errSecSuccess : status
+        }
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        guard status == errSecItemNotFound else { return status }
+        return SecItemAdd(query.merging(attributes) { $1 } as CFDictionary, nil)
     }
 
     private static func load(account: String) -> String {
