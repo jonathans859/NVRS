@@ -28,3 +28,6 @@ ios/fastlane/test_output/
 
 # macOS
 .DS_Store
+
+# Local state of the cross-project skills sync hook
+.claude/.skills-sync-marker
