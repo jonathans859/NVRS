@@ -167,12 +167,12 @@ final class MirrorViewModel: ObservableObject {
         settings.connectionSelected
             .sink { [weak self] in
                 guard let self, self.isConnectEnabled,
-                      self.connectedHost != self.settings.host || self.connectedPort != self.settings.port
+                      self.connectedHost != self.trimmedHost || self.connectedPort != self.settings.port
                 else { return }
                 self.reconnect()
             }
             .store(in: &cancellables)
-        if settings.autoConnect, !settings.host.isEmpty {
+        if settings.autoConnect, !trimmedHost.isEmpty {
             connect()
         }
     }
@@ -263,13 +263,16 @@ final class MirrorViewModel: ObservableObject {
         // A new attempt starts with a clean slate; the add-on says again if
         // it still has a problem with us.
         compatibilityProblem = nil
-        guard !settings.host.isEmpty, settings.port > 0, settings.port <= 65535 else {
+        // Trimmed the way saved connections already are: a pasted trailing
+        // space otherwise fails as a DNS error.
+        let host = trimmedHost
+        guard !host.isEmpty, settings.port > 0, settings.port <= 65535 else {
             // Nothing retries this, so the status must not say it does.
             connectionState = .refused(String(localized: "Enter the PC's address and port in Settings."))
             return
         }
         let tcp = TCPSpeechTransport(
-            host: settings.host,
+            host: host,
             port: UInt16(settings.port),
             secret: settings.secret
         )
@@ -284,7 +287,7 @@ final class MirrorViewModel: ObservableObject {
             }
         }
         transport = tcp
-        connectedHost = settings.host
+        connectedHost = host
         connectedPort = settings.port
         isConnectEnabled = true
         tcp.start()
@@ -304,6 +307,10 @@ final class MirrorViewModel: ObservableObject {
         // The connect button carries no spoken value, and .idle produces no
         // state event, so the announcement is the only confirmation.
         Announce.post(String(localized: "NVRS disconnected"))
+    }
+
+    private var trimmedHost: String {
+        settings.host.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func disconnectTransportOnly() {
@@ -594,7 +601,7 @@ final class MirrorViewModel: ObservableObject {
     // MARK: - Status text
 
     var statusSentence: String {
-        let host = connectedHost ?? settings.host
+        let host = connectedHost ?? trimmedHost
         switch connectionState {
         case .idle:
             return String(localized: "Not connected.")
