@@ -29,6 +29,9 @@ final class SpeechRenderer: NSObject, AVSpeechSynthesizerDelegate {
     private var speaking = false
     private var voiceCache: [String: AVSpeechSynthesisVoice?] = [:]
     private var isPaused = false
+    /// When the last utterance went to the system synthesizer. Tells a stuck
+    /// `speaking` flag from an utterance that has only just been handed over.
+    private var handedToSynthesizerAt: Date?
     /// Utterances whose render already failed. They go to the system
     /// synthesizer next time round: rendering them again fails the same way
     /// when the cause is the text (too slow for the watchdog) or the voice
@@ -105,6 +108,11 @@ final class SpeechRenderer: NSObject, AVSpeechSynthesizerDelegate {
     /// `false` for interrupting speech. Diagnostics only - it tells an
     /// ordinary interruption apart from speech that ends early by itself.
     var onSpeechCutOff: ((Bool) -> Void)?
+
+    /// The system synthesizer's finish callback never came, and the queue was
+    /// freed by hand on the next cancel or interrupt. Diagnostics only: a
+    /// count above zero means the trigger exists and is worth finding.
+    var onStalledSynthesizerReset: (() -> Void)?
 
     /// Pause shortening. `.off` keeps the plain `speak()` path, so the
     /// default behaviour is byte-for-byte what it was.
@@ -265,8 +273,23 @@ final class SpeechRenderer: NSObject, AVSpeechSynthesizerDelegate {
             stopped = true
             synthesizer.stopSpeaking(at: .immediate)
             // didCancel fires and pumps the queue.
+        } else if speaking, let since = handedToSynthesizerAt, Date().timeIntervalSince(since) > 1 {
+            // The synthesizer is not speaking, yet `speaking` still waits for
+            // its finish callback. Only a delegate callback ever clears it,
+            // so if one went missing every later utterance would queue for
+            // ever. The trimmed path has a watchdog for the same thing. The
+            // grace keeps a just-handed-over utterance, which the
+            // synthesizer may not report as speaking yet, from counting.
+            speaking = false
+            handedToSynthesizerAt = nil
+            onStalledSynthesizerReset?()
         }
         return stopped
+    }
+
+    private func speakOnSynthesizer(_ utterance: AVSpeechUtterance) {
+        handedToSynthesizerAt = Date()
+        synthesizer.speak(utterance)
     }
 
     private func speakNextIfIdle() {
@@ -286,7 +309,7 @@ final class SpeechRenderer: NSObject, AVSpeechSynthesizerDelegate {
         switch step {
         case .utterance(let utterance):
             lastEnqueuedBrief = utterance.speechString.count <= briefCharacterLimit
-            synthesizer.speak(utterance)
+            speakOnSynthesizer(utterance)
         case .beep(let hz, let ms, let pan):
             // NVDA beeps (tones.beep) are asynchronous: play and move on.
             beepPlayer.play(hz: hz, ms: ms, pan: pan)
@@ -315,7 +338,7 @@ final class SpeechRenderer: NSObject, AVSpeechSynthesizerDelegate {
                     onActivity?(true)
                     lastEnqueuedBrief = characters <= briefCharacterLimit
                     speaking = true
-                    synthesizer.speak(utterance)
+                    speakOnSynthesizer(utterance)
                     if tooLong {
                         onLongUtteranceSpokenPlain?(characters)
                     }

@@ -108,6 +108,9 @@ final class MirrorViewModel: ObservableObject {
         renderer.onAudioReset = { [weak self] in
             self?.diagnostics.audioResets += 1
         }
+        renderer.onStalledSynthesizerReset = { [weak self] in
+            self?.diagnostics.stalledSynthesizerResets += 1
+        }
         renderer.onTypingCancelHeld = { [weak self] in
             self?.diagnostics.typingCancelsHeld += 1
         }

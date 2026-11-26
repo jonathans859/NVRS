@@ -21,6 +21,9 @@ final class MirrorDiagnostics: ObservableObject {
     /// media server restarted under us. Each one dropped queued speech.
     @Published var audioInterruptions = 0
     @Published var mediaServicesResets = 0
+    /// Times the system synthesizer never said it had finished and the queue
+    /// had to be freed by hand.
+    @Published var stalledSynthesizerResets = 0
     /// Keystroke cancels held back so fast typing queues instead of
     /// swallowing itself.
     @Published var typingCancelsHeld = 0
@@ -111,6 +114,9 @@ final class MirrorDiagnostics: ObservableObject {
         }
         if audioInterruptions + mediaServicesResets > 0 {
             lines.append("Audio was interrupted \(audioInterruptions) times and the media server restarted \(mediaServicesResets) times; queued speech was dropped each time.")
+        }
+        if stalledSynthesizerResets > 0 {
+            lines.append("The system voice never said it had finished \(stalledSynthesizerResets) times; the queue was freed on the next cancel.")
         }
         if typingCancelsHeld > 0 {
             lines.append("Queued \(typingCancelsHeld) keystroke echoes instead of cutting them off.")
