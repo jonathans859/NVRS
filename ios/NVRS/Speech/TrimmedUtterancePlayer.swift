@@ -213,7 +213,15 @@ final class TrimmedUtterancePlayer {
             self.rendering = false
             self.renderingJob = nil
             defer { self.startNextRender() }
-            guard token == self.generation else { return }
+            guard token == self.generation else {
+                // Stopped mid-render. The render was still counted as work,
+                // so a beep or a plain-path utterance at the head of the
+                // caller's queue is waiting for us to go idle, and only a
+                // progress report wakes it again. Without one it waited
+                // until the next speech came in.
+                self.onProgress?()
+                return
+            }
             self.handle(result, job: job, delay: delay, token: token)
         }
     }
