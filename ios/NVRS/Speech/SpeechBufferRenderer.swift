@@ -54,6 +54,11 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
         /// The voice never said it had finished within `endGrace` of its end
         /// marker, so the backup wait ended the render instead.
         var endedByBackup = false
+        /// The voice said it had finished and no end marker had come, so
+        /// its finish alone ended the render. iOS 27.3 stopped sending the
+        /// zero-length end buffer; before this counted, every render there
+        /// waited out the watchdog and was reported as hung.
+        var endedWithoutMarker = false
         /// The *previous* render's, since the voice may say it finished
         /// only after that render was handed on.
         var previousVoiceFinish: VoiceFinish?
@@ -123,7 +128,13 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
     /// still on its way, and 6 ms after the last audio on average (19 ms at
     /// most) - where waiting out the grace cost the full 50 ms every time.
     /// `Result.endedByBackup` counts the renders it still has to end.
-    private let endGrace: TimeInterval = 0.05
+    ///
+    /// Raised from 50 ms once the finish callback became what ends a render
+    /// with or without a marker (iOS 27.3 sends none). The grace now costs
+    /// nothing while that callback comes, and iOS 27.2 sends an end marker
+    /// after every ~210-character part of a long utterance, so a short
+    /// grace risked cutting one off at a slow part boundary.
+    private let endGrace: TimeInterval = 0.3
     private var endGraceWork: DispatchWorkItem?
     private var endMarkerAt: CFAbsoluteTime?
 
@@ -333,6 +344,9 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
         if buffers.isEmpty, !timedOut, attempt == 0 {
             attempt = 1
             result.retried = true
+            // A fresh object, so a late "finished" from the first write can
+            // never be matched to the retry and end it early.
+            pendingUtterance = pendingUtterance?.renderCopy()
             startWrite(after: retryDelay)
             return
         }
@@ -373,18 +387,22 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let at = CFAbsoluteTimeGetCurrent()
         queue.async { [weak self] in
-            // A write with no audio yet is ignored: after an empty render is
-            // retried, the first write's late "finished" would otherwise be
-            // taken for the retry's, which carries the same utterance.
+            // A retry writes its own copy of the utterance, so a match here
+            // is always this write's own "finished".
             guard let self, let timing = self.timing, timing.utterance === utterance,
-                  timing.lastAudioAt != nil, timing.voiceFinishedAt == nil else { return }
+                  timing.voiceFinishedAt == nil else { return }
             self.timing?.voiceFinishedAt = at
-            // The end marker is in and only the backup wait is holding the
-            // render open.
-            if self.endGraceWork != nil, self.busy, timing.token == self.writeToken {
-                self.endedToken = timing.token
-                self.finish(timedOut: false)
+            guard self.busy, timing.token == self.writeToken else { return }
+            // Ends the render whether or not the end marker came. iOS 27.3
+            // stopped sending it, and waiting for it made every render hang
+            // until the watchdog and fall back to plain speech. With no
+            // audio at all, this is an empty render: finishing now runs the
+            // retry instead of waiting for the watchdog.
+            if timing.lastAudioAt != nil, self.endGraceWork == nil {
+                self.result.endedWithoutMarker = true
             }
+            self.endedToken = timing.token
+            self.finish(timedOut: false)
         }
     }
 

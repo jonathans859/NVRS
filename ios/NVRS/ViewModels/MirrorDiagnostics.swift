@@ -74,8 +74,11 @@ final class MirrorDiagnostics: ObservableObject {
     @Published var resumeGapTotal = 0.0
     @Published var longestResumeGap = 0.0
     /// Renders the voice never said it had finished, ended by the backup
-    /// wait instead. Each one cost the full 50 ms the finish signal saves.
+    /// wait instead. Each one cost the full grace the finish signal saves.
     @Published var rendersEndedByBackup = 0
+    /// Renders the voice's finish ended with no end marker in. iOS 27.3
+    /// stopped sending the marker; this says the OS in hand is one of those.
+    @Published var rendersWithoutEndMarker = 0
     /// Whether the voice's own "finished" callback could end a render
     /// instead of the grace: it has to come every time, and never before
     /// audio that is still on its way.
@@ -193,6 +196,9 @@ final class MirrorDiagnostics: ObservableObject {
         if rendersEndedByBackup > 0 {
             lines.append("The voice never said it had finished in \(rendersEndedByBackup) renders; the backup wait ended them.")
         }
+        if rendersWithoutEndMarker > 0 {
+            lines.append("In \(rendersWithoutEndMarker) renders the voice said it had finished with no end marker in; that ended them.")
+        }
         if voiceFinishMeasured > 0 {
             let reliable = voiceFinishSeen - voiceFinishBeforeAudio
             if reliable > 0 {
@@ -232,6 +238,9 @@ final class MirrorDiagnostics: ObservableObject {
         }
         if outcome.endedByBackup {
             rendersEndedByBackup += 1
+        }
+        if outcome.endedWithoutMarker {
+            rendersWithoutEndMarker += 1
         }
         if let finish = outcome.previousVoiceFinish {
             voiceFinishMeasured += 1

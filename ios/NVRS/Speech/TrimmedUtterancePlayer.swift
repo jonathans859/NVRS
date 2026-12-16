@@ -45,6 +45,7 @@ final class TrimmedUtterancePlayer {
         var resumeGapTotal: Double = 0
         var longestResumeGap: Double = 0
         var endedByBackup = false
+        var endedWithoutMarker = false
         var previousVoiceFinish: SpeechBufferRenderer.VoiceFinish?
         /// This render's format differed from the last one while audio was
         /// still scheduled, so the node was reconnected under it.
@@ -268,6 +269,7 @@ final class TrimmedUtterancePlayer {
         outcome.resumeGapTotal = result.resumeGapTotal
         outcome.longestResumeGap = result.longestResumeGap
         outcome.endedByBackup = result.endedByBackup
+        outcome.endedWithoutMarker = result.endedWithoutMarker
         outcome.previousVoiceFinish = result.previousVoiceFinish
 
         guard let rendered = result.buffer, result.failure == nil else {
