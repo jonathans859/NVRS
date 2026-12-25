@@ -43,7 +43,10 @@ final class AudioSessionController {
 
     /// How long after the last speech before dropping back to idle mode.
     private let idleGraceSeconds: TimeInterval = 120
-    private let speakingBufferDuration: TimeInterval = 0.02
+    /// Every render waits for the next buffer to start, so this is part of the
+    /// delay between a key press and hearing its result. The audio is ready
+    /// before it is scheduled, so a short buffer has nothing to be late with.
+    private let speakingBufferDuration: TimeInterval = 0.005
     private let idleBufferDuration: TimeInterval = 0.1
 
     private var mode: Mode = .inactive

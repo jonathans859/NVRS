@@ -59,6 +59,9 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
         /// zero-length end buffer; before this counted, every render there
         /// waited out the watchdog and was reported as hung.
         var endedWithoutMarker = false
+        /// Started while the other synthesizer was still finishing an
+        /// abandoned write, instead of waiting for it.
+        var overlapped = false
         /// The *previous* render's, since the voice may say it finished
         /// only after that render was handed on.
         var previousVoiceFinish: VoiceFinish?
@@ -158,9 +161,35 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
     private var timing: WriteTiming?
 
     private let queue = DispatchQueue(label: "com.jonathan859.nvrs.bufferrender")
-    /// Replaced outright whenever a write hangs, so it is main-queue-only:
-    /// every read and the one write below happen there.
-    private var synthesizer = AVSpeechSynthesizer()
+
+    /// One synthesizer, and when it can take its next write.
+    private final class Voice {
+        /// Replaced outright whenever a write hangs, so it is main-queue-only.
+        var synthesizer = AVSpeechSynthesizer()
+        // The rest belongs to the private queue.
+        var lastWriteEndedAt: CFAbsoluteTime = 0
+        /// The last write was aborted rather than finished, so the next one
+        /// waits longer before assuming the synthesizer is free.
+        var aborted = false
+        /// An abandoned write it is still working through.
+        var draining: AVSpeechUtterance?
+    }
+
+    /// `write()` has no cancel, so speech that was cut off mid-render keeps
+    /// its synthesizer busy to the end of its text, and new speech had to
+    /// wait for that: up to a tenth of a second for an ordinary sentence,
+    /// more for a long one, on exactly the key press that interrupted it.
+    /// With a second one standing by, the new speech starts there at once.
+    private let voices = [Voice(), Voice()]
+    private var active = 0
+    /// Renders in a row that came back without audio while overlapping an
+    /// abandoned one. If this system can't run two at a time, it shows here,
+    /// and after a few we go back to waiting.
+    private var overlapFailures = 0
+    private let maxOverlapFailures = 3
+    /// The render came back empty while the other synthesizer was still
+    /// busy. Asking again before that one is done would fail the same way.
+    private var retryOnceDrained = false
 
     private var busy = false
     private var buffers: [AVAudioPCMBuffer] = []
@@ -168,9 +197,6 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
     private var startedAt: CFAbsoluteTime = 0
     private var finishedAt: CFAbsoluteTime = 0
     private var attempt = 0
-    /// The previous write was aborted rather than finished, so the next one
-    /// waits longer before assuming the synthesizer is free.
-    private var abortedWrite = false
     private var pendingUtterance: AVSpeechUtterance?
     /// Identifies which `write()` call a buffer belongs to. The callback
     /// itself carries no such marker, so buffers arriving late from a write
@@ -187,7 +213,75 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
 
     override init() {
         super.init()
-        synthesizer.delegate = self
+        for voice in voices {
+            voice.synthesizer.delegate = self
+        }
+    }
+
+    /// Gives up on the render in progress and frees the renderer for the
+    /// next one, if the other synthesizer is available. If it isn't, the
+    /// render runs to its end as if nothing had been asked. Its completion
+    /// is delivered either way.
+    func abandon() {
+        queue.async { [weak self] in
+            guard let self, self.busy, let utterance = self.pendingUtterance,
+                  self.overlapFailures < self.maxOverlapFailures else { return }
+            let current = self.voices[self.active]
+            let other = 1 - self.active
+            guard self.voices[other].draining == nil else { return }
+
+            self.watchdog?.cancel()
+            self.watchdog = nil
+            self.endGraceWork?.cancel()
+            self.endGraceWork = nil
+            self.endMarkerAt = nil
+            current.draining = utterance
+            // One that never finishes is wedged for good; see `finish`.
+            let allowance = self.retryDelay + self.abortSettleGap
+                + self.timeout(forCharacters: utterance.speechString.count)
+            self.queue.asyncAfter(deadline: .now() + allowance) { [weak self] in
+                guard let self, current.draining === utterance else { return }
+                self.replaceSynthesizer(of: current)
+                self.drained(current)
+            }
+            self.active = other
+            // Whatever the abandoned write still delivers is for no one, and
+            // says nothing about how voices end their audio.
+            self.writeToken += 1
+            self.timing = nil
+            self.finishedAt = CFAbsoluteTimeGetCurrent()
+            self.buffers = []
+            self.pendingUtterance = nil
+            self.busy = false
+            let completion = self.completion
+            self.completion = nil
+            DispatchQueue.main.async {
+                // Empty: whoever asked has moved on and won't look at it.
+                completion?(Result())
+            }
+        }
+    }
+
+    /// Private queue.
+    private func drained(_ voice: Voice) {
+        voice.draining = nil
+        if retryOnceDrained {
+            retryOnceDrained = false
+            startWrite(after: retryDelay)
+        }
+    }
+
+    /// Private queue. The write that never came back keeps the old instance
+    /// alive until it returns, if it ever does.
+    private func replaceSynthesizer(of voice: Voice) {
+        voice.aborted = true
+        voice.lastWriteEndedAt = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            voice.synthesizer.stopSpeaking(at: .immediate)
+            voice.synthesizer = AVSpeechSynthesizer()
+            voice.synthesizer.delegate = self
+        }
     }
 
     /// Completion is always delivered on the main queue, exactly once.
@@ -220,22 +314,28 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
         writeToken += 1
         let token = writeToken
         timing = WriteTiming(token: token, utterance: utterance)
-        let sinceLastWrite = CFAbsoluteTimeGetCurrent() - finishedAt
-        let gap = abortedWrite ? abortSettleGap : minimumWriteGap
-        abortedWrite = false
+        let voice = voices[active]
+        let sinceLastWrite = CFAbsoluteTimeGetCurrent() - voice.lastWriteEndedAt
+        let gap = voice.aborted ? abortSettleGap : minimumWriteGap
+        voice.aborted = false
         let delay = max(gap - sinceLastWrite, 0) + extraDelay
 
         let watchdog = DispatchWorkItem { [weak self] in
             self?.finish(timedOut: true)
         }
         self.watchdog = watchdog
-        let allowance = timeout(forCharacters: utterance.speechString.count)
+        var allowance = timeout(forCharacters: utterance.speechString.count)
+        if let abandoned = voices[1 - active].draining {
+            result.overlapped = true
+            // The system may still work through the two one after the other.
+            allowance += timeout(forCharacters: abandoned.speechString.count)
+        }
         queue.asyncAfter(deadline: .now() + delay + allowance, execute: watchdog)
 
         // Drive the synthesizer from the main thread, like the ordinary
         // speak() path — write-versus-speak should be the only difference.
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            self.synthesizer.write(utterance) { [weak self] buffer in
+            voice.synthesizer.write(utterance) { [weak self] buffer in
                 // The callback arrives on an internal queue and the buffer
                 // may be recycled afterwards, so copy immediately.
                 self?.queue.async {
@@ -310,6 +410,11 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
         endGraceWork = nil
         endMarkerAt = nil
         finishedAt = CFAbsoluteTimeGetCurrent()
+        voices[active].lastWriteEndedAt = finishedAt
+        // The first attempt decides: a retry that works still came late.
+        if result.overlapped, attempt == 0 {
+            overlapFailures = buffers.isEmpty || timedOut ? overlapFailures + 1 : 0
+        }
 
         if timedOut {
             // The write that never came back still holds the synthesizer, and
@@ -329,13 +434,7 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
             // one are already ignored by `writeToken`, and it is released once
             // its write returns, if it ever does — a synthesizer leaked per
             // hang is a far smaller price than losing shortening until relaunch.
-            abortedWrite = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.synthesizer.stopSpeaking(at: .immediate)
-                self.synthesizer = AVSpeechSynthesizer()
-                self.synthesizer.delegate = self
-            }
+            replaceSynthesizer(of: voices[active])
         }
 
         // An empty result is usually the synthesizer not being ready yet
@@ -347,7 +446,11 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
             // A fresh object, so a late "finished" from the first write can
             // never be matched to the retry and end it early.
             pendingUtterance = pendingUtterance?.renderCopy()
-            startWrite(after: retryDelay)
+            if voices[1 - active].draining != nil {
+                retryOnceDrained = true
+            } else {
+                startWrite(after: retryDelay)
+            }
             return
         }
 
@@ -387,9 +490,15 @@ final class SpeechBufferRenderer: NSObject, AVSpeechSynthesizerDelegate {
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let at = CFAbsoluteTimeGetCurrent()
         queue.async { [weak self] in
+            guard let self else { return }
+            if let voice = self.voices.first(where: { $0.draining === utterance }) {
+                voice.lastWriteEndedAt = at
+                self.drained(voice)
+                return
+            }
             // A retry writes its own copy of the utterance, so a match here
             // is always this write's own "finished".
-            guard let self, let timing = self.timing, timing.utterance === utterance,
+            guard let timing = self.timing, timing.utterance === utterance,
                   timing.voiceFinishedAt == nil else { return }
             self.timing?.voiceFinishedAt = at
             guard self.busy, timing.token == self.writeToken else { return }

@@ -47,6 +47,7 @@ final class TrimmedUtterancePlayer {
         var endedByBackup = false
         var endedWithoutMarker = false
         var previousVoiceFinish: SpeechBufferRenderer.VoiceFinish?
+        var overlapped = false
         /// This render's format differed from the last one while audio was
         /// still scheduled, so the node was reconnected under it.
         var reconnectedWhilePlaying = false
@@ -209,8 +210,8 @@ final class TrimmedUtterancePlayer {
         guard !isIdle else { return false }
         generation += 1
         // `rendering` is deliberately left alone: the in-flight render's
-        // completion resets it. Clearing it here would start a second render
-        // while the first still holds the synthesizer.
+        // completion resets it, at once if the renderer can give it up.
+        renderer.abandon()
         queued.removeAll()
         inFlight.removeAll()
         renderingJob = nil
@@ -271,6 +272,7 @@ final class TrimmedUtterancePlayer {
         outcome.endedByBackup = result.endedByBackup
         outcome.endedWithoutMarker = result.endedWithoutMarker
         outcome.previousVoiceFinish = result.previousVoiceFinish
+        outcome.overlapped = result.overlapped
 
         guard let rendered = result.buffer, result.failure == nil else {
             outcome.failure = result.failure ?? "voice returned no audio"

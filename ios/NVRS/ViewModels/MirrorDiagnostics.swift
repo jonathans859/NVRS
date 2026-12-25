@@ -36,6 +36,11 @@ final class MirrorDiagnostics: ObservableObject {
     /// signature of a cascade rather than of independent failures.
     @Published var trimTimeouts = 0
     @Published var trimEmptyRenders = 0
+    /// Renders started on the standby synthesizer while the other was still
+    /// busy with speech that had been cut off, and how many of those needed
+    /// a second attempt or failed. See `SpeechBufferRenderer.abandon()`.
+    @Published var overlappedRenders = 0
+    @Published var overlappedRendersInTrouble = 0
     /// What a *healthy* render costs. Failures are excluded on purpose: a
     /// timeout is pinned to the watchdog rather than to the voice, so
     /// leaving it in hides the slowest render that actually succeeded -
@@ -162,6 +167,9 @@ final class MirrorDiagnostics: ObservableObject {
             let slowest = String(format: "%.0f", slowestRenderSeconds * 1000)
             lines.append("Render \(average) ms average, \(slowest) ms slowest (\(slowestRenderCharacters) characters), over \(successfulRenders) successful renders.")
         }
+        if overlappedRenders > 0 {
+            lines.append("Started \(overlappedRenders) renders without waiting for speech that had been cut off; \(overlappedRendersInTrouble) of them failed or needed a second attempt.")
+        }
         if levelRenders > 0 {
             let loudest = String(format: "%.1f", loudestPeakDB)
             let peak = String(format: "%.1f", averagePeakDB)
@@ -256,6 +264,12 @@ final class MirrorDiagnostics: ObservableObject {
         }
         if outcome.reconnectedWhilePlaying {
             reconnectsWhilePlaying += 1
+        }
+        if outcome.overlapped {
+            overlappedRenders += 1
+            if outcome.retried || outcome.failure != nil {
+                overlappedRendersInTrouble += 1
+            }
         }
         if outcome.timedOut {
             trimTimeouts += 1
