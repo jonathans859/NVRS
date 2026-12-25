@@ -6,8 +6,10 @@ import hmac
 import json
 import queue
 import secrets
+import select
 import socket
 import threading
+import time
 
 from logHandler import log
 
@@ -19,13 +21,12 @@ AUTH_SCHEME = "hmac-sha256"
 NONCE_BYTES = 32
 #: Whether a client may still authenticate by sending the secret itself.
 #:
-#: The point of the challenge is that the secret never crosses the wire, and
-#: that is only true once this is False -- while it is True an eavesdropper
-#: simply speaks the old handshake and learns the secret anyway. It stays True
-#: only until the app carrying the new handshake has shipped; flipping it is
-#: the change that actually buys the security, and it is a breaking change
-#: (bump PROTOCOL_VERSION and MIN_PROTOCOL_VERSION to 2 with it).
-ALLOW_LEGACY_PLAINTEXT_AUTH = True
+#: Off since every released app answers the challenge (0.1.0 b3, October
+#: 2026): while this was on, an eavesdropper could wait for an old app and
+#: learn the secret. The protocol version stays at 1 on purpose. Raising the
+#: minimum would also refuse the protocol 1 apps that do answer the challenge;
+#: one that doesn't is refused at the handshake, with the reason.
+ALLOW_LEGACY_PLAINTEXT_AUTH = False
 
 AUTH_TIMEOUT_SEC = 10
 CLIENT_QUEUE_SIZE = 256
@@ -33,6 +34,16 @@ BIND_RETRY_SEC = 10
 #: Control messages from the app are tiny; anything longer is junk or an
 #: attempt to make us buffer without bound.
 MAX_CLIENT_LINE_BYTES = 4096
+
+#: How long a client that sends pings may leave us unanswered after we sent it
+#: something. It confirms at once (PROTOCOL.md, "Heartbeat"), so this much
+#: silence means it is gone. That matters most while the PC's own speech is
+#: muted: until the client is dropped, nobody hears anything.
+CLIENT_SILENCE_SEC = 3
+#: Same with nothing sent, when only the client's idle ping (every 10 s) is due.
+CLIENT_IDLE_SEC = 35
+#: How often the above is checked.
+LIVENESS_CHECK_SEC = 0.5
 
 
 #: Wire-protocol version. Bumped ONLY for breaking changes -- a removed or
@@ -97,6 +108,29 @@ class _Client:
 		self.addr = addr
 		self.queue = queue.Queue(maxsize=CLIENT_QUEUE_SIZE)
 		self.closed = threading.Event()
+		#: Set by the first ping. A client that never sends one is an older app,
+		#: whose silence proves nothing; TCP keepalive has to notice that one.
+		self.pings = False
+		self.lastHeard = time.monotonic()
+		#: When we first sent something the client has not reacted to yet.
+		self.unansweredSince = None
+
+	def noteSent(self):
+		if self.unansweredSince is None:
+			self.unansweredSince = time.monotonic()
+
+	def noteHeard(self):
+		self.lastHeard = time.monotonic()
+		self.unansweredSince = None
+
+	def isGone(self):
+		if not self.pings:
+			return False
+		now = time.monotonic()
+		unanswered = self.unansweredSince
+		if unanswered is not None and now - unanswered > CLIENT_SILENCE_SEC:
+			return True
+		return now - self.lastHeard > CLIENT_IDLE_SEC
 
 	def enqueue(self, data):
 		# Live mirror: when the phone can't keep up, drop the oldest
@@ -122,6 +156,9 @@ class _Client:
 				self.sock.close()
 			except OSError:
 				pass
+			# Wake the sender now. It is what reports the client gone, and that
+			# is what gives the PC its own speech back.
+			self.enqueue(None)
 
 
 class TcpServerTransport(SpeechTransport):
@@ -139,6 +176,9 @@ class TcpServerTransport(SpeechTransport):
 	First line from the client must be {"auth": "<secret>"}; anything else
 	closes the connection.
 	"""
+
+	#: The reply to a ping. Not itself something the client has to confirm.
+	_PONG = b'{"type":"pong"}\n'
 
 	def __init__(self, port, secret, bindAddress="0.0.0.0"):
 		self._port = port
@@ -250,6 +290,7 @@ class TcpServerTransport(SpeechTransport):
 		client = _Client(sock, addr)
 		try:
 			sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+			self._enableKeepalive(sock)
 			# Challenge first, so the app can prove it knows the secret instead
 			# of sending it. Fresh per connection: a recorded response is worth
 			# nothing on the next one. An app that predates this ignores the
@@ -314,6 +355,17 @@ class TcpServerTransport(SpeechTransport):
 				except Exception:
 					log.error("NVRS: onListenerDisconnected failed", exc_info=True)
 
+	def _enableKeepalive(self, sock):
+		"""Have Windows notice a client that vanished without closing, in about
+		half a minute. Off unless asked for. Covers the apps that send no pings."""
+		try:
+			sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+			sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 15)
+			sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 5)
+			sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+		except (AttributeError, OSError):
+			log.debugWarning("NVRS: could not fully set up TCP keepalive", exc_info=True)
+
 	def _authenticate(self, sock, nonce, addr):
 		"""Read the handshake line. Returns the parsed payload, or None if the
 		secret is wrong or the line is unusable."""
@@ -350,6 +402,12 @@ class TcpServerTransport(SpeechTransport):
 					"NVRS: %s sent the secret in the clear; that handshake is no "
 					"longer accepted. Update the app." % (addr[0],)
 				)
+				self._sendLine(sock, {
+					"type": "error",
+					"code": "auth",
+					"message": "This app is too old for the NVRS add-on on your PC. "
+					"Update the app from TestFlight.",
+				})
 				return None
 			if not hmac.compare_digest(supplied.encode("utf-8"), self._secret.encode("utf-8")):
 				return None
@@ -415,6 +473,11 @@ class TcpServerTransport(SpeechTransport):
 				data = client.queue.get(timeout=1)
 			except queue.Empty:
 				continue
+			if data is None:
+				# Only a wake-up, from close(): the loop condition ends this.
+				continue
+			if data is not self._PONG:
+				client.noteSent()
 			try:
 				client.sock.sendall(data)
 			except OSError:
@@ -437,21 +500,29 @@ class TcpServerTransport(SpeechTransport):
 		buf = b""
 		while not client.closed.is_set():
 			try:
-				chunk = client.sock.recv(4096)
-			except OSError:
+				readable = select.select([client.sock], [], [], LIVENESS_CHECK_SEC)[0]
+				chunk = client.sock.recv(4096) if readable else None
+			except (OSError, ValueError):
+				# ValueError: closed under us, so there is no descriptor to wait on.
 				break
+			if chunk is None:
+				if client.isGone():
+					log.info("NVRS: client %s stopped answering; dropping it" % (client.addr[0],))
+					break
+				continue
 			if not chunk:
 				break
+			client.noteHeard()
 			buf += chunk
 			while b"\n" in buf:
 				line, buf = buf.split(b"\n", 1)
-				self._dispatchClientLine(line)
+				self._dispatchClientLine(client, line)
 			if len(buf) > MAX_CLIENT_LINE_BYTES:
 				log.warning("NVRS: oversized line from %s; dropping client" % (client.addr[0],))
 				break
 		client.close()
 
-	def _dispatchClientLine(self, line):
+	def _dispatchClientLine(self, client, line):
 		line = line.strip()
 		if not line:
 			return
@@ -461,6 +532,12 @@ class TcpServerTransport(SpeechTransport):
 			log.debugWarning("NVRS: unparseable line from client", exc_info=True)
 			return
 		if not isinstance(message, dict):
+			return
+		if message.get("type") == "ping":
+			# Through the queue, like everything else: only the sender thread
+			# writes to the socket. Not worth telling the plugin about.
+			client.pings = True
+			client.enqueue(self._PONG)
 			return
 		callback = self.onClientMessage
 		if callback:

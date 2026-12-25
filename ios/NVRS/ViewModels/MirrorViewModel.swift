@@ -568,7 +568,7 @@ final class MirrorViewModel: ObservableObject {
             // Answered inside the transport, which never forwards it up: the
             // handshake is not this layer's business.
             break
-        case .unknown:
+        case .unknown, .pong:
             break
         }
     }

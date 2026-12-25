@@ -29,6 +29,8 @@ final class TCPSpeechTransport: SpeechTransport {
     /// The add-on's stated reason for refusing us, which it sends just before
     /// it closes. Retrying would get the same answer.
     private var refusal: String?
+    private var heartbeat = LinkHeartbeat()
+    private var heartbeatTimer: DispatchSourceTimer?
 
     /// How long to wait for the add-on's challenge. It sends one before reading
     /// anything, so on a healthy link this never elapses. When it does, the
@@ -65,6 +67,7 @@ final class TCPSpeechTransport: SpeechTransport {
     func stop() {
         queue.async {
             self.stopped = true
+            self.stopHeartbeat()
             self.connection?.cancel()
             self.connection = nil
             self.emit(.stateChanged(.idle))
@@ -109,6 +112,7 @@ final class TCPSpeechTransport: SpeechTransport {
         authSent = false
         authenticated = false
         refusal = nil
+        stopHeartbeat()
         emit(.stateChanged(.connecting))
         conn.stateUpdateHandler = { [weak self] state in
             self?.handleState(state, of: conn)
@@ -162,6 +166,48 @@ final class TCPSpeechTransport: SpeechTransport {
         }
     }
 
+    // MARK: - Heartbeat (on `queue`)
+
+    /// A phone that loses its signal gets no error for half a minute, and an
+    /// add-on in that state looks exactly like NVDA having nothing to say.
+    private func startHeartbeat(on conn: NWConnection) {
+        ping(on: conn)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(
+            deadline: .now() + LinkHeartbeat.tick,
+            repeating: LinkHeartbeat.tick,
+            leeway: .milliseconds(100)
+        )
+        timer.setEventHandler { [weak self] in
+            guard let self, conn === self.connection else { return }
+            switch self.heartbeat.check(at: ProcessInfo.processInfo.systemUptime) {
+            case .fine:
+                break
+            case .ping:
+                self.ping(on: conn)
+            case .dead:
+                self.emit(.stateChanged(.disconnected(String(localized: "The PC stopped answering"))))
+                // Replace first, as in `.waiting`. No backoff: this was a
+                // working connection a moment ago.
+                self.openConnection()
+                conn.cancel()
+            }
+        }
+        heartbeatTimer = timer
+        timer.resume()
+    }
+
+    private func stopHeartbeat() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+        heartbeat = LinkHeartbeat()
+    }
+
+    private func ping(on conn: NWConnection) {
+        heartbeat.pingSent(at: ProcessInfo.processInfo.systemUptime)
+        sendLine(ClientMessage.ping.jsonObject, on: conn)
+    }
+
     private func scheduleReconnect() {
         guard !stopped else { return }
         attempt += 1
@@ -190,6 +236,7 @@ final class TCPSpeechTransport: SpeechTransport {
     /// why. The transport stays stopped until the view model builds a new one.
     private func refuse(_ reason: String, on conn: NWConnection) {
         stopped = true
+        stopHeartbeat()
         connection = nil
         conn.cancel()
         emit(.stateChanged(.refused(reason)))
@@ -218,6 +265,7 @@ final class TCPSpeechTransport: SpeechTransport {
             if let data, !data.isEmpty {
                 self.bytesReceived += data.count
                 self.buffer.append(data)
+                self.heartbeat.received()
                 self.drainLines(on: conn)
                 self.emit(.stats(
                     bytesReceived: self.bytesReceived,
@@ -226,6 +274,11 @@ final class TCPSpeechTransport: SpeechTransport {
                 ))
                 // A line in there may have ended the handshake for good.
                 guard conn === self.connection else { return }
+                // Straight away rather than from the timer, which the system
+                // may delay while the app is in the background.
+                if self.heartbeat.owesConfirmation {
+                    self.ping(on: conn)
+                }
             }
             if isComplete || error != nil {
                 if let refusal = self.refusal {
@@ -275,6 +328,11 @@ final class TCPSpeechTransport: SpeechTransport {
                     sendChallengeResponse(nonce: nonce, on: conn)
                     continue
                 }
+                if case .pong = message {
+                    heartbeat.pongReceived()
+                    continue
+                }
+                heartbeat.messageReceived()
                 switch message {
                 case .hello where !authenticated:
                     // The add-on sends its hello only after accepting the
@@ -282,6 +340,7 @@ final class TCPSpeechTransport: SpeechTransport {
                     authenticated = true
                     attempt = 0
                     emit(.stateChanged(.connected))
+                    startHeartbeat(on: conn)
                 case .error(_, let text):
                     refusal = text.isEmpty ? String(localized: "The PC refused the connection.") : text
                 default:

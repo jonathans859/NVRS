@@ -4,7 +4,7 @@
 Drives the real TcpServerTransport on loopback with hand-built client
 handshakes, so the security-relevant answers - a stolen response is useless on
 the next connection, a wrong secret is refused, and the legacy cleartext
-handshake can be switched off - are checked rather than assumed.
+handshake is off - are checked rather than assumed.
 
 Run with: python tools/selftest_auth.py
 """
@@ -136,21 +136,15 @@ def main():
 
 		print("\n-- the legacy cleartext handshake")
 		logged.clear()
-		check("accepted while allowed", attempt({"auth": SECRET}), True)
+		check("off by default", transport.ALLOW_LEGACY_PLAINTEXT_AUTH, False)
+		shake = Handshake()
+		shake.send({"auth": SECRET})
+		reply = shake._readLine()
+		shake.close()
+		check("refused, with the reason", (reply.get("type"), reply.get("code")), ("error", "auth"))
 		check("and warned about", any(
 			level == "warning" and "in the clear" in message for level, message in logged
 		), True)
-		check("wrong secret still refused", attempt({"auth": "nope"}), False)
-
-		transport.ALLOW_LEGACY_PLAINTEXT_AUTH = False
-		try:
-			check("refused once switched off", attempt({"auth": SECRET}), False)
-			shake = Handshake()
-			shake.send({"auth": response(shake.nonce), "authScheme": "hmac-sha256"})
-			check("challenge still works with it off", shake.accepted(), True)
-			shake.close()
-		finally:
-			transport.ALLOW_LEGACY_PLAINTEXT_AUTH = True
 	finally:
 		server.stop()
 

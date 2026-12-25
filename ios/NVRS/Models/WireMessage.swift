@@ -157,6 +157,8 @@ enum ServerMessage {
     /// silent close would be indistinguishable from a wrong shared secret, a
     /// firewall, or Tailscale being down.
     case error(code: String, message: String)
+    /// The add-on's answer to our ping; see `LinkHeartbeat`.
+    case pong
     case unknown
 }
 
@@ -164,6 +166,8 @@ enum ServerMessage {
 enum ClientMessage {
     /// `muted: nil` asks the PC to toggle whatever it has right now.
     case setPCMute(Bool?)
+    /// "Still here, and what you sent arrived." See `LinkHeartbeat`.
+    case ping
 
     var jsonObject: [String: Any] {
         switch self {
@@ -171,6 +175,8 @@ enum ClientMessage {
             var object: [String: Any] = ["type": "setPCMute"]
             if let muted { object["muted"] = muted }
             return object
+        case .ping:
+            return ["type": "ping"]
         }
     }
 }
@@ -235,6 +241,8 @@ enum WireParser {
             return (try? decoder.decode(SpeechEnvelope.self, from: data)).map { .speech($0) }
         case "cancel":
             return .cancel
+        case "pong":
+            return .pong
         case "synthConfig":
             return (try? decoder.decode(SynthConfig.self, from: data)).map { .synthConfig($0) }
         case "beep":

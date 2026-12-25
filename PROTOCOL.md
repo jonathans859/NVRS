@@ -66,11 +66,16 @@ secret itself, with no `authScheme`:
 {"auth": "<shared secret>", "protocol": 1, "minProtocol": 1, "client": "NVRS app"}
 ```
 
-The add-on still accepts this, and logs a warning naming it, while
-`ALLOW_LEGACY_PLAINTEXT_AUTH` is true in `transport.py`. **The challenge buys
-nothing until that is false** — an eavesdropper who can speak the old handshake
-simply does, and learns the secret anyway. Switching it off is a breaking
-change: bump `PROTOCOL_VERSION` and `MIN_PROTOCOL_VERSION` to 2 with it.
+Since 0.5.0 the add-on refuses this (`ALLOW_LEGACY_PLAINTEXT_AUTH` in
+`transport.py`), logs a warning naming the device, and sends
+`{"type": "error", "code": "auth", "message": "…"}` before closing. **The
+challenge buys nothing while the old handshake is accepted**: the secret of
+whoever still uses it can be read off the network. Every app released since
+0.1.0 b3 answers the challenge.
+
+The protocol version stays at 1 all the same. Apps that answer the challenge
+announce protocol 1 too, so a minimum of 2 would refuse exactly the ones that
+do it right.
 
 Adding the challenge is itself *additive* and so does **not** bump the protocol
 version: an old app is unaffected by a `type` it skips.
@@ -205,6 +210,11 @@ Sent after the handshake and on every change, including changes made on the
 PC side (NVDA+shift+m). The add-on unmutes on its own when the last client
 disconnects, so a client that vanishes never leaves the PC silent.
 
+```json
+{"type": "pong"}
+```
+The answer to a `ping`; see *Heartbeat*.
+
 ## Client → server messages
 
 Same NDJSON framing, in the other direction. Unparseable lines are ignored;
@@ -217,3 +227,27 @@ Request muting (or unmuting) of the PC's own audio output. Omit `muted` to
 toggle whatever the add-on currently has. The add-on replies with a `pcMute`
 message in every case, including refusals (`allowed: false`) — the reply, not
 the request, is the source of truth.
+
+```json
+{"type": "ping"}
+```
+"Still here, and what you sent arrived." See *Heartbeat*.
+
+## Heartbeat
+
+A phone that loses its signal closes nothing, so for up to half a minute the
+connection looks fine at both ends: the add-on keeps the PC's own speech muted
+for a phone that hears nothing, and the app takes a dead link for NVDA having
+nothing to say. Since add-on 0.5.0 both ends notice within seconds.
+
+- The client sends `ping` right after `hello`. The add-on answers every `ping`
+  with `pong`. An older add-on ignores it; a client that has never had a `pong`
+  sends no more pings and must not read anything into the silence.
+- After that, the client sends a `ping` as soon as it has received anything
+  other than a `pong`, and at least every 10 s. If nothing at all arrives for
+  3 s after a `ping`, it drops the connection and opens a new one.
+- The add-on drops a client that has pinged before if it stays silent for 3 s
+  after being sent something, or for 35 s altogether. A client that never
+  pings is an older app and is left to TCP keepalive (about half a minute).
+
+Both messages are additive and don't bump the protocol version.

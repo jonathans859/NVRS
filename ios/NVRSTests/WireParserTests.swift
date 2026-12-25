@@ -37,6 +37,12 @@ final class WireParserTests: XCTestCase {
         XCTAssertEqual(envelope.plainText, "Hallo Welt")
     }
 
+    func testPong() {
+        guard case .pong = parse(#"{"type":"pong"}"#) else {
+            return XCTFail("expected pong")
+        }
+    }
+
     func testMalformedLineIsRejected() {
         XCTAssertNil(parse("{not json"))
         XCTAssertNil(parse(#"{"seq": 1}"#), "an envelope without items is not speech")

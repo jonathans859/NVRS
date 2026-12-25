@@ -46,8 +46,10 @@ VPS) can be added later without touching the rest.
   transport and the real Windows audio session, without NVDA installed.
 - `python tools/selftest_auth.py` drives the handshake against the real
   transport: a fresh nonce per connection, a replayed response refused, and
-  the legacy cleartext handshake both accepted-with-a-warning and refused once
-  `ALLOW_LEGACY_PLAINTEXT_AUTH` is off.
+  the legacy cleartext handshake refused with a reason the app can show.
+- `python tools/selftest_heartbeat.py` lets a client go silent without closing,
+  as a phone in a dead spot does, and checks that the add-on drops it (and so
+  unmutes the PC) in seconds, while an older app without pings is left alone.
 
 ## iOS app
 
